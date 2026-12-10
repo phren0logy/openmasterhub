@@ -150,19 +150,24 @@ impl Renderer {
                 }
             }
             Some(LiveData::Media { title, artist, art }) => {
+                // Over cover art, a dark outline keeps light text readable on bright parts: 2 pixels
+                // round the larger title, 1 round the artist.
+                let edge = face.outline_color.map(|c| c.0).unwrap_or(Color::new(0, 0, 0));
+                let dark = |width| art.as_ref().map(|_| Outline { color: edge, width });
+                let (outline, thin) = (dark(2), dark(1));
                 if let Some(art) = art {
                     let cover = image::imageops::resize(art, size, size, FilterType::Triangle);
                     blend_over(&mut img, &cover, 0, 0, 1.0);
                     darken_bottom(&mut img);
                 }
                 if size == DIAL_SIZE {
-                    // Round screen: the title may wrap to two lines, and both sit higher, where
+                    // Round screen: the title may wrap to three lines, and both sit higher, where
                     // the circle is wider.
-                    self.title_block(&mut img, title, s * 0.61, fg);
-                    self.text(&mut img, artist, s * 0.83, s * 0.09, s * 0.9, dim(fg));
+                    self.title_block(&mut img, title, s * 0.61, fg, outline);
+                    self.text_outlined(&mut img, artist, s * 0.83, s * 0.09, s * 0.9, dim(fg), thin);
                 } else {
-                    self.text(&mut img, title, s * 0.72, s * 0.15, s * 0.9, fg);
-                    self.text(&mut img, artist, s * 0.87, s * 0.11, s * 0.9, dim(fg));
+                    self.text_outlined(&mut img, title, s * 0.72, s * 0.15, s * 0.9, fg, outline);
+                    self.text_outlined(&mut img, artist, s * 0.87, s * 0.11, s * 0.9, dim(fg), thin);
                 }
             }
             Some(LiveData::Session { name, status, color, frame, checked, above, below }) => {
@@ -178,7 +183,7 @@ impl Renderer {
                 // Checked: the mascot fades into the background.
                 let fade = if *checked { 0.55 } else { 0.0 };
                 draw_mascot(&mut img, mascot(*status, *frame), s * 0.05, s * 0.6, back, fade);
-                self.two_lines(&mut img, name, s * 0.83, s * 0.15, s * 0.92, fg);
+                self.two_lines(&mut img, name, s * 0.83, s * 0.15, s * 0.92, fg, None);
                 if let Some(c) = above {
                     draw_arrow(&mut img, true, *c);
                 }
@@ -191,7 +196,7 @@ impl Renderer {
                 draw_circle(&mut img, *ring);
                 let white = Color::new(255, 255, 255);
                 self.text(&mut img, &caption.to_uppercase(), s * 0.31, s * 0.075, s * 0.6, dim(white));
-                self.two_lines(&mut img, name, s * 0.5, s * 0.15, s * 0.72, white);
+                self.two_lines(&mut img, name, s * 0.5, s * 0.15, s * 0.72, white, None);
                 self.text(&mut img, sub, s * 0.69, s * 0.065, s * 0.66, dim(white));
             }
             None => {
@@ -237,7 +242,7 @@ impl Renderer {
     /// The now-playing title on the round dial, kept readable: the largest of a few sizes at
     /// which it fits in one to three lines inside the circle; at the smallest size, three lines
     /// with the last cut by `…`. Never smaller than that.
-    fn title_block(&self, img: &mut RgbImage, text: &str, center_y: f32, fg: Color) {
+    fn title_block(&self, img: &mut RgbImage, text: &str, center_y: f32, fg: Color, outline: Option<Outline>) {
         let text = text.trim();
         if self.font.is_none() || text.is_empty() {
             return;
@@ -269,7 +274,7 @@ impl Renderer {
             (wrap(text, 3, |t| self.measure(t, px) <= limit), px, top, step)
         });
         for (i, line) in lines.iter().enumerate() {
-            self.text(img, line, top + step * i as f32, px, s * 0.9, fg);
+            self.text_outlined(img, line, top + step * i as f32, px, s * 0.9, fg, outline);
         }
     }
 
@@ -282,7 +287,8 @@ impl Renderer {
 
     /// Draw `text` word-wrapped into at most two lines of `px` centred around `center_y`; a
     /// single line may shrink a little first, the second line ends in `…` if cut.
-    fn two_lines(&self, img: &mut RgbImage, text: &str, center_y: f32, px: f32, max_width: f32, fg: Color) {
+    #[allow(clippy::too_many_arguments)]
+    fn two_lines(&self, img: &mut RgbImage, text: &str, center_y: f32, px: f32, max_width: f32, fg: Color, outline: Option<Outline>) {
         let text = text.trim();
         if self.font.is_none() || text.is_empty() {
             return;
@@ -291,14 +297,14 @@ impl Renderer {
         // else two: wrapping beats shrinking a long title until it can't be read.
         let single = center_y - px * 0.1;
         if self.measure(text, px * 0.8) <= line_limit(img, single, px * 0.8, max_width) {
-            self.text(img, text, single, px, max_width, fg);
+            self.text_outlined(img, text, single, px, max_width, fg, outline);
             return;
         }
         let lines = wrap(text, 2, |t| self.measure(t, px) <= max_width);
         let step = px * 1.05;
         let top = center_y - step * (lines.len() as f32 - 1.0) / 2.0;
         for (i, line) in lines.iter().enumerate() {
-            self.text(img, line, top + step * i as f32, px, max_width, fg);
+            self.text_outlined(img, line, top + step * i as f32, px, max_width, fg, outline);
         }
     }
 
@@ -307,6 +313,12 @@ impl Renderer {
     /// shrinks no further than 80% of `px` (so it stays readable), and is cut with `…` if it
     /// still does not fit.
     fn text(&self, img: &mut RgbImage, text: &str, center_y: f32, px: f32, max_width: f32, fg: Color) {
+        self.text_outlined(img, text, center_y, px, max_width, fg, None);
+    }
+
+    /// `text`, with an `outline` around each letter when given (for text over a picture).
+    #[allow(clippy::too_many_arguments)]
+    fn text_outlined(&self, img: &mut RgbImage, text: &str, center_y: f32, px: f32, max_width: f32, fg: Color, outline: Option<Outline>) {
         let Some(font) = &self.font else { return };
         let width = img.width() as f32;
         let round = is_round(img);
@@ -326,25 +338,39 @@ impl Renderer {
         let measure = |px: f32| self.measure(text, px);
         let scaled = font.as_scaled(PxScale::from(px));
         let baseline = center_y + (scaled.ascent() + scaled.descent()) / 2.0;
-        let mut x = (width - measure(px)) / 2.0;
-        for c in text.chars() {
-            let id = scaled.glyph_id(c);
-            let glyph = id.with_scale_and_position(px, ab_glyph::point(x, baseline));
-            x += scaled.h_advance(id);
-            let Some(outline) = font.outline_glyph(glyph) else { continue };
-            let b = outline.px_bounds();
-            outline.draw(|gx, gy, cov| {
-                let (ix, iy) = (b.min.x as i32 + gx as i32, b.min.y as i32 + gy as i32);
-                if ix < 0 || iy < 0 || ix as u32 >= img.width() || iy as u32 >= img.height() {
-                    return;
+        let left = (width - measure(px)) / 2.0;
+        let mut paint = |dx: i32, dy: i32, color: Color| {
+            let mut x = left;
+            for c in text.chars() {
+                let id = scaled.glyph_id(c);
+                let glyph = id.with_scale_and_position(px, ab_glyph::point(x, baseline));
+                x += scaled.h_advance(id);
+                let Some(shape) = font.outline_glyph(glyph) else { continue };
+                let b = shape.px_bounds();
+                shape.draw(|gx, gy, cov| {
+                    let (ix, iy) = (b.min.x as i32 + gx as i32 + dx, b.min.y as i32 + gy as i32 + dy);
+                    if ix < 0 || iy < 0 || ix as u32 >= img.width() || iy as u32 >= img.height() {
+                        return;
+                    }
+                    let d = img.get_pixel_mut(ix as u32, iy as u32);
+                    let a = cov.clamp(0.0, 1.0);
+                    for (ch, v) in [color.r, color.g, color.b].into_iter().enumerate() {
+                        d[ch] = (v as f32 * a + d[ch] as f32 * (1.0 - a)) as u8;
+                    }
+                });
+            }
+        };
+        if let Some(Outline { color, width }) = outline {
+            // Every offset within a (slightly rounded) circle of `width` pixels.
+            for dy in -width..=width {
+                for dx in -width..=width {
+                    if (dx, dy) != (0, 0) && dx * dx + dy * dy <= width * width + 1 {
+                        paint(dx, dy, color);
+                    }
                 }
-                let d = img.get_pixel_mut(ix as u32, iy as u32);
-                let a = cov.clamp(0.0, 1.0);
-                for (ch, v) in [fg.r, fg.g, fg.b].into_iter().enumerate() {
-                    d[ch] = (v as f32 * a + d[ch] as f32 * (1.0 - a)) as u8;
-                }
-            });
+            }
         }
+        paint(0, 0, fg);
     }
 }
 
@@ -357,6 +383,13 @@ fn is_round(img: &RgbImage) -> bool {
 /// wider than the circle there.
 fn line_limit(img: &RgbImage, center_y: f32, px: f32, max_width: f32) -> f32 {
     if is_round(img) { max_width.min(round_width(img.width() as f32, center_y, px)) } else { max_width }
+}
+
+/// A dark edge drawn round each letter, `width` pixels thick.
+#[derive(Clone, Copy)]
+struct Outline {
+    color: Color,
+    width: i32,
 }
 
 /// Space kept between text and the rim of the round dial screen.
@@ -729,6 +762,24 @@ mod tests {
                 assert!(d <= c - 2.0, "text pixel at ({x}, {y}) is outside the round screen");
             }
         }
+    }
+
+    #[test]
+    fn text_over_cover_art_is_outlined() {
+        let r = Renderer::new(None);
+        if r.font.is_none() {
+            return;
+        }
+        // White text on white art: only an outline makes it readable. The bottom of the art is
+        // darkened to at most 80%, so pixels near black can only come from the outline.
+        let art = RgbaImage::from_pixel(DIAL_SIZE, DIAL_SIZE, image::Rgba([255, 255, 255, 255]));
+        let near_black = |live: &LiveData| r.render_rgb(&Face::default(), DIAL_SIZE, None, Some(live)).pixels().filter(|p| p.0.iter().all(|&v| v < 20)).count();
+        let media = |art| LiveData::Media { title: "Title".into(), artist: "Artist".into(), art };
+        assert!(near_black(&media(Some(art))) > 50);
+        // Without art there is no outline (the plain black background aside).
+        let plain = media(None);
+        let img = r.render_rgb(&Face { background: None, ..Default::default() }, DIAL_SIZE, None, Some(&plain));
+        assert!(img.pixels().any(|p| p.0 == [255, 255, 255]));
     }
 
     /// Writes dial now-playing previews: `PREVIEW_DIR=/some/dir PREVIEW_FONT=/path.ttf

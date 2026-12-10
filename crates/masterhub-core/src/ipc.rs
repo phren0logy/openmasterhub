@@ -185,6 +185,8 @@ pub mod capability {
     pub const CONDITIONS: &str = "conditions";
     /// `[leds] knob_mute_red`.
     pub const KNOB_MUTE_RED: &str = "knob_mute_red";
+    /// `outline_color` on keys and the dial: the edge round text over cover art.
+    pub const FACE_OUTLINE: &str = "face_outline";
 }
 
 /// One open window, for `get_open_windows`.

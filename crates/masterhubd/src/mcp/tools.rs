@@ -945,6 +945,7 @@ fn face_and(actions: &[(&str, Value)]) -> Map<String, Value> {
         },
         "fit": { "type": "string", "enum": ["fit", "fill", "center"] },
         "label_over_image": { "type": "boolean" },
+        "outline_color": color("Edge round text over a picture, e.g. now-playing cover art (default black)"),
     })
     .as_object()
     .cloned()

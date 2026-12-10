@@ -107,6 +107,8 @@ export interface Face {
   image?: string;
   background?: Color;
   text_color?: Color;
+  /** The edge round text over a picture, e.g. now-playing cover art (default black; capability `face_outline`). */
+  outline_color?: Color;
   widget?: Widget;
   /** Image placement (capability `face_fit`). */
   fit?: ImageFit;
@@ -387,7 +389,8 @@ export type Capability =
   | 'module_brightness'
   | 'obs'
   | 'conditions'
-  | 'knob_mute_red';
+  | 'knob_mute_red'
+  | 'face_outline';
 
 /** Controls a live-surface client or integration claims. */
 export interface Controls {
