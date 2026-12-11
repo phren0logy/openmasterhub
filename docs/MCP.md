@@ -85,7 +85,31 @@ shapes as the config file ([`examples/config.toml`](../examples/config.toml)), a
 `{"label": "Mute", "press": {"keys": "ctrl+shift+m"}}`; the tool schemas list every field.
 
 Live (change what the hub shows, not the config): `switch_setup`, `switch_profile`, `show_page`,
-`pin_profile`, `release_pin`.
+`pin_profile`, `release_pin`, and the two tools in [Agents on the hub](#agents-on-the-hub).
+
+## Agents on the hub
+
+Two tools let an agent use the hub while it works, not just configure it:
+
+| Tool | What it does |
+|---|---|
+| `ask` | Shows a question on the dial and 1 to 5 answers on the top-row keys, in front of everything, and waits for a press. If the client shows MCP forms, the same question appears there too; the first answer wins. Pressing the dial means "I'll answer in the chat" |
+| `set_status` | One short line on what the agent is doing ("Migrating 3 of 5 tables"), with optional progress, shown by a `claude_session` widget on the dial ([Claude Code](CLAUDE_CODE.md#a-session-on-the-dial)) |
+
+In a Claude Code session, both find the session that started the MCP server (through its
+parent processes and `~/.claude/sessions/`):
+
+- While `ask` waits, the session counts as waiting for you: the Base flashes and its key turns
+  to the attention colour, as for Claude's own questions. The dial shows the session's name
+  above the question.
+- When two sessions ask at once, the first question stays until it is answered, then the
+  second takes its place.
+- `set_status` needs the session to be known to the service (the hooks in
+  [Claude Code](CLAUDE_CODE.md#set-up) report it). The line is cleared when the agent's turn
+  ends, so it never shows something stale.
+
+Outside Claude Code, `ask` still works (without the session name and the flashing) and
+`set_status` returns an error.
 
 ## Safety
 

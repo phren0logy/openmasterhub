@@ -238,6 +238,40 @@ fn claude_pid() -> Option<u32> {
     None
 }
 
+/// The Claude Code session this process runs under (an MCP server the agent started): the
+/// nearest ancestor that wrote a session file, and that file. `None` outside Claude Code.
+pub fn own_session() -> Option<(u32, SessionFile)> {
+    let mut pid = std::process::id();
+    for _ in 0..8 {
+        pid = parent_of(pid)?;
+        if let Some(f) = SessionFile::of(pid).filter(|f| f.session_id.is_some()) {
+            return Some((pid, f));
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn parent_of(pid: u32) -> Option<u32> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok().filter(|&p| p > 1)
+}
+
+#[cfg(windows)]
+fn parent_of(pid: u32) -> Option<u32> {
+    process_table().get(&pid).map(|(parent, _)| *parent).filter(|&p| p != 0)
+}
+
+#[cfg(target_os = "macos")]
+fn parent_of(pid: u32) -> Option<u32> {
+    crate::focus::parent_pid(pid).filter(|&p| p > 1)
+}
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+fn parent_of(_pid: u32) -> Option<u32> {
+    None
+}
+
 /// What Claude Code writes about a running session to `~/.claude/sessions/<pid>.json`. Not a
 /// documented format, so every field is optional.
 #[derive(Debug, Default, Clone, PartialEq, Deserialize)]

@@ -28,13 +28,28 @@ follow until a profile is pinned). Start with get_hub and list_profiles. Every e
 like the app's and saved to the user's config at once; the hub and the app pick it up live. \
 Prefer the structured tools (set_key, set_dial, put_setup, ...) over put_config. When you need \
 the user to pick from a short fixed set of options (2 to 5), call ask: it shows them on the \
-user's keys (and as a form in your client, if it shows forms) and waits for an answer.";
+user's keys (and as a form in your client, if it shows forms) and waits for an answer. During a \
+long task, call set_status at milestones with a short line on what you are doing; it shows on \
+the user's dial and clears itself when your turn ends.";
 
 /// The running service, or a stand-in in tests.
 pub trait Hub {
     fn call(&self, request: Request) -> Result<Value>;
     /// Ask on the keys and wait for a press (the `ask` tool).
     fn ask(&self, ask: &ask::Ask) -> Result<ask::Answer>;
+    /// The Claude Code session that started this server, if any.
+    fn session(&self) -> Option<Session>;
+}
+
+/// The agent's own Claude Code session, as the service knows it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Session {
+    /// `claude:<session id>`, as the hooks report it.
+    pub source: String,
+    pub pid: u32,
+    /// What its session key shows.
+    pub name: Option<String>,
+    pub cwd: Option<String>,
 }
 
 /// The service over its local socket, one connection per request.
@@ -131,6 +146,16 @@ fn elicited(reply: &Value, a: &ask::Ask) -> Option<ask::Answer> {
 impl Hub for Service {
     fn call(&self, request: Request) -> Result<Value> {
         masterhub_core::ipc::call_once(request)
+    }
+
+    fn session(&self) -> Option<Session> {
+        let (pid, f) = crate::claude::own_session()?;
+        Some(Session {
+            source: format!("claude:{}", f.session_id.as_deref()?),
+            pid,
+            name: f.title(),
+            cwd: f.cwd.as_ref().map(|p| p.display().to_string()),
+        })
     }
 
     /// On the keys and, if the client shows forms, in the client too: the first answer wins and
@@ -355,11 +380,24 @@ pub(crate) mod tests {
         pub text: Mutex<String>,
         pub state: Mutex<HubState>,
         pub sent: Mutex<Vec<Request>>,
+        /// The Claude Code session it pretends to run under.
+        pub session: Option<Session>,
+        /// What the last ask showed: the session name and the ring colour.
+        pub asked: Mutex<Option<(Option<String>, masterhub_core::config::Color)>>,
+        /// The sessions `get_sessions` lists.
+        pub sessions: Mutex<Vec<masterhub_core::ipc::SessionInfo>>,
     }
 
     impl FakeHub {
         pub fn new(text: &str) -> Self {
-            Self { text: Mutex::new(text.to_owned()), state: Mutex::default(), sent: Mutex::default() }
+            Self {
+                text: Mutex::new(text.to_owned()),
+                state: Mutex::default(),
+                sent: Mutex::default(),
+                session: None,
+                asked: Mutex::default(),
+                sessions: Mutex::default(),
+            }
         }
         pub fn config(&self) -> Config {
             Config::parse(&self.text.lock().unwrap(), std::path::Path::new("/cfg")).unwrap()
@@ -391,14 +429,19 @@ pub(crate) mod tests {
                     needs_replug: false,
                     firmware_update: None,
                 }])?,
-                Request::GetCapabilities => json!(["setups", "pin"]),
+                Request::GetCapabilities => json!(["setups", "pin", "session_note"]),
                 Request::GetOpenApps => json!(["firefox", "obs"]),
+                Request::GetSessions => serde_json::to_value(&*self.sessions.lock().unwrap())?,
                 Request::SetSetup { name } if name == "Nope" => bail!("no setup {name:?}"),
                 _ => Value::Null,
             })
         }
         fn ask(&self, a: &ask::Ask) -> Result<ask::Answer> {
+            *self.asked.lock().unwrap() = Some((a.from.clone(), a.ring));
             Ok(ask::Answer::Chose(a.choices[0].0.clone()))
+        }
+        fn session(&self) -> Option<Session> {
+            self.session.clone()
         }
     }
 
@@ -469,6 +512,70 @@ pub(crate) mod tests {
         ] {
             assert_eq!(ask(bad.clone())["isError"], true, "{bad}");
         }
+    }
+
+    fn me() -> Session {
+        Session { source: "claude:s1".into(), pid: 42, name: Some("openmasterhub".into()), cwd: Some("/src".into()) }
+    }
+
+    fn known(hub: &FakeHub) {
+        hub.sessions.lock().unwrap().push(masterhub_core::ipc::SessionInfo {
+            slot: 0,
+            source: "claude:s1".into(),
+            name: "openmasterhub".into(),
+            status: masterhub_core::ipc::Status::Working,
+            since: 0,
+            detail: Default::default(),
+            note: None,
+        });
+    }
+
+    #[test]
+    fn set_status_reaches_the_agents_own_session() {
+        use masterhub_core::ipc::SessionNote;
+        // Outside Claude Code there is no session to show it on.
+        let alone = FakeHub::new(ON);
+        assert_eq!(call_tool(&alone, "set_status", &json!({"text": "x"}))["isError"], true);
+
+        let hub = FakeHub { session: Some(me()), ..FakeHub::new(ON) };
+        // Not reported yet (no hooks): say so rather than show nothing.
+        let unknown = call_tool(&hub, "set_status", &json!({"text": "Fixing"}));
+        assert!(unknown["content"][0]["text"].as_str().unwrap().contains("hooks"));
+        known(&hub);
+        let r = call_tool(&hub, "set_status", &json!({"text": " Migrating tables ", "done": 3, "total": 5}));
+        assert_eq!(r.get("isError"), None, "{r}");
+        let note = SessionNote { text: "Migrating tables".into(), done: Some(3), total: Some(5) };
+        assert!(hub.sent.lock().unwrap().contains(&Request::SetNote { source: "claude:s1".into(), note: Some(note) }));
+        call_tool(&hub, "set_status", &json!({"text": null}));
+        assert_eq!(hub.sent.lock().unwrap().last(), Some(&Request::SetNote { source: "claude:s1".into(), note: None }));
+        for bad in [json!({"text": " "}), json!({"text": "x", "done": 1}), json!({"text": "x", "done": 1, "total": 0}), json!({"text": "x", "done": -1, "total": 2})] {
+            assert_eq!(call_tool(&hub, "set_status", &bad)["isError"], true, "{bad}");
+        }
+    }
+
+    #[test]
+    fn ask_flags_the_session_while_it_waits() {
+        use masterhub_core::ipc::Status;
+        let hub = FakeHub { session: Some(me()), ..FakeHub::new(ON) };
+        call_tool(&hub, "ask", &json!({"question": "Ship it?", "choices": ["Yes", "No"]}));
+        let (from, ring) = hub.asked.lock().unwrap().clone().unwrap();
+        assert_eq!(from.as_deref(), Some("openmasterhub"));
+        assert_eq!(ring, masterhub_core::config::StatusLeds::default().attention);
+        let statuses: Vec<Status> = hub
+            .sent
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|r| match r {
+                Request::SetStatus { source, status, pid, .. } if source == "claude:s1" && *pid == Some(42) => *status,
+                _ => None,
+            })
+            .collect();
+        assert_eq!(statuses, [Status::Attention, Status::Working]);
+        // Outside Claude Code it reports nothing.
+        let alone = FakeHub::new(ON);
+        call_tool(&alone, "ask", &json!({"question": "Ship it?", "choices": ["Yes"]}));
+        assert!(!alone.sent.lock().unwrap().iter().any(|r| matches!(r, Request::SetStatus { .. })));
     }
 
     #[test]

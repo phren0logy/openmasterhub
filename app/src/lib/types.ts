@@ -424,7 +424,8 @@ export type Capability =
   | 'knob_mute_red'
   | 'module_controls'
   | 'module_leds'
-  | 'base_orientation';
+  | 'base_orientation'
+  | 'session_note';
 
 /** Controls a live-surface client or integration claims. */
 export interface Controls {

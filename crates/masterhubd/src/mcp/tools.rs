@@ -339,6 +339,22 @@ const TOOLS: &[Tool] = &[
         },
     },
     Tool {
+        name: "set_status",
+        title: "Say what you are doing, on the dial",
+        description: "Show one short line about what you are doing now on the user's hub, next to your Claude Code session's status (a dial with a `claude_session` widget shows it). Call it at milestones of a long task, not for every step: when you start it, when you move to a different part, and with done/total when you work through a known number of items. Keep it under about 30 characters, in plain words (\"Fixing the tilt test\", \"Migrating 3 of 5 tables\"). It is cleared when your turn ends, so do not clear it yourself; pass text null only when it no longer holds mid-turn. Works only in a Claude Code session.",
+        kind: Kind::Live,
+        params: || {
+            (
+                json!({
+                    "text": { "type": ["string", "null"], "description": "What you are doing, about 30 characters; null clears it" },
+                    "done": { "type": "integer", "minimum": 0, "description": "Items finished, with total: drawn as a ring" },
+                    "total": { "type": "integer", "minimum": 1, "description": "Items in all" },
+                }),
+                &["text"],
+            )
+        },
+    },
+    Tool {
         name: "release_pin",
         title: "Release the pin",
         description: "Hybrid setups: end the pin, so the profile follows the focused app again.",
@@ -537,6 +553,7 @@ pub fn call(hub: &dyn Hub, name: &str, args: &Value) -> Result<Value> {
         "show_page" => live(hub, Request::ShowPage { name: a.str("name")? }),
         "pin_profile" => live(hub, Request::Pin { profile: a.opt_str("profile")? }),
         "ask" => ask(hub, &a),
+        "set_status" => set_status(hub, &a),
         "release_pin" => live(hub, Request::ReleasePin),
         _ => bail!("unknown tool {name:?}"),
     }
@@ -828,13 +845,65 @@ fn ask(hub: &dyn Hub, a: &Args) -> Result<Value> {
             Ok((label, color))
         })
         .collect::<Result<Vec<_>>>()?;
-    let font = load(hub)?.config.font;
-    let q = Ask::new(a.str("question")?, choices, font)?;
-    Ok(match hub.ask(&q)? {
+    let config = load(hub)?.config;
+    let mut q = Ask::new(a.str("question")?, choices, config.font)?;
+    q.ring = config.status.attention;
+    let session = hub.session();
+    q.from = session.as_ref().and_then(|s| s.name.clone());
+    // The session waits for the user: flash the Base and its key, as for Claude's own questions.
+    if let Some(s) = &session {
+        report(hub, s, masterhub_core::ipc::Status::Attention, "Asks you");
+    }
+    let answer = hub.ask(&q);
+    if let Some(s) = &session {
+        report(hub, s, masterhub_core::ipc::Status::Working, "Thinking");
+    }
+    Ok(match answer? {
         Answer::Chose(label) => json!({ "answer": label }),
         Answer::Dismissed => json!({ "answer": null, "reason": "the user chose to answer in the chat instead; ask there" }),
         Answer::Cancelled => json!({ "answer": null, "reason": "cancelled" }),
     })
+}
+
+/// Report the session's status as its hooks would; the service may not be running.
+fn report(hub: &dyn Hub, s: &super::Session, status: masterhub_core::ipc::Status, doing: &str) {
+    let detail = masterhub_core::ipc::SessionDetail { doing: Some(doing.into()), transcript: None, cwd: s.cwd.clone() };
+    let _ = hub.call(Request::SetStatus { source: s.source.clone(), status: Some(status), pid: Some(s.pid), background: false, detail: Some(detail) });
+}
+
+fn set_status(hub: &dyn Hub, a: &Args) -> Result<Value> {
+    let s = hub.session().ok_or_else(|| anyhow!("set_status works only in a Claude Code session, and none started this MCP server"))?;
+    let note = match a.opt_str("text")? {
+        None => None,
+        Some(text) => {
+            let text = text.trim().to_owned();
+            ensure!(!text.is_empty(), "text is empty; pass null to clear it");
+            let count = |k: &str| -> Result<Option<u32>> {
+                match a.0.get(k) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => Ok(Some(v.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or_else(|| anyhow!("{k:?} must be a whole number"))?)),
+                }
+            };
+            let (done, total) = (count("done")?, count("total")?);
+            ensure!(done.is_some() == total.is_some(), "give done and total together");
+            ensure!(total != Some(0), "total must be at least 1");
+            Some(masterhub_core::ipc::SessionNote { text, done, total })
+        }
+    };
+    let caps: Vec<String> = hub.call(Request::GetCapabilities).ok().and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+    ensure!(
+        caps.iter().any(|c| c == masterhub_core::ipc::capability::SESSION_NOTE),
+        "the running masterhubd is too old to show this; update OpenMasterHUB"
+    );
+    let sessions: Vec<masterhub_core::ipc::SessionInfo> =
+        serde_json::from_value(hub.call(Request::GetSessions)?).context("reading the open sessions")?;
+    ensure!(
+        sessions.iter().any(|x| x.source == s.source),
+        "the hub does not know this session yet; it appears once the Claude Code hooks report it (docs/CLAUDE_CODE.md)"
+    );
+    let shown = note.is_some();
+    hub.call(Request::SetNote { source: s.source, note })?;
+    Ok(json!(if shown { "shown until your turn ends" } else { "cleared" }))
 }
 
 fn add_profile(hub: &dyn Hub, a: &Args) -> Result<Value> {
