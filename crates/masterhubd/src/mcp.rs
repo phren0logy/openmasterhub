@@ -518,6 +518,7 @@ pub(crate) mod tests {
         Session { source: "claude:s1".into(), pid: 42, name: Some("openmasterhub".into()), cwd: Some("/src".into()) }
     }
 
+    /// The service lists the session, found from its session file only.
     fn known(hub: &FakeHub) {
         hub.sessions.lock().unwrap().push(masterhub_core::ipc::SessionInfo {
             slot: 0,
@@ -538,9 +539,9 @@ pub(crate) mod tests {
         assert_eq!(call_tool(&alone, "set_status", &json!({"text": "x"}))["isError"], true);
 
         let hub = FakeHub { session: Some(me()), ..FakeHub::new(ON) };
-        // Not reported yet (no hooks): say so rather than show nothing.
+        // Not listed by the service yet: say so rather than show nothing.
         let unknown = call_tool(&hub, "set_status", &json!({"text": "Fixing"}));
-        assert!(unknown["content"][0]["text"].as_str().unwrap().contains("hooks"));
+        assert!(unknown["content"][0]["text"].as_str().unwrap().contains("does not know this session"));
         known(&hub);
         let r = call_tool(&hub, "set_status", &json!({"text": " Migrating tables ", "done": 3, "total": 5}));
         assert_eq!(r.get("isError"), None, "{r}");
@@ -556,7 +557,16 @@ pub(crate) mod tests {
     #[test]
     fn ask_flags_the_session_while_it_waits() {
         use masterhub_core::ipc::Status;
+        let set_statuses = |hub: &FakeHub| hub.sent.lock().unwrap().iter().filter(|r| matches!(r, Request::SetStatus { .. })).count();
+        // Known from its session file only: no hooks would set it back, so it reports nothing.
+        let unhooked = FakeHub { session: Some(me()), ..FakeHub::new(ON) };
+        known(&unhooked);
+        call_tool(&unhooked, "ask", &json!({"question": "Ship it?", "choices": ["Yes"]}));
+        assert_eq!(set_statuses(&unhooked), 0);
+
         let hub = FakeHub { session: Some(me()), ..FakeHub::new(ON) };
+        known(&hub);
+        hub.sessions.lock().unwrap()[0].detail.transcript = Some("/t.jsonl".into());
         call_tool(&hub, "ask", &json!({"question": "Ship it?", "choices": ["Yes", "No"]}));
         let (from, ring) = hub.asked.lock().unwrap().clone().unwrap();
         assert_eq!(from.as_deref(), Some("openmasterhub"));
@@ -575,7 +585,9 @@ pub(crate) mod tests {
         // Outside Claude Code it reports nothing.
         let alone = FakeHub::new(ON);
         call_tool(&alone, "ask", &json!({"question": "Ship it?", "choices": ["Yes"]}));
-        assert!(!alone.sent.lock().unwrap().iter().any(|r| matches!(r, Request::SetStatus { .. })));
+        assert_eq!(set_statuses(&alone), 0);
+        // A question the dial cannot hold is refused.
+        assert_eq!(call_tool(&alone, "ask", &json!({"question": "x".repeat(301), "choices": ["Yes"]}))["isError"], true);
     }
 
     #[test]

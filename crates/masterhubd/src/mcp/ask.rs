@@ -22,6 +22,8 @@ const PALETTE: [&str; 5] = ["#1f6feb", "#2da44e", "#cf222e", "#8250df", "#bf8700
 /// Above every ordinary claim, so the question is in front; see [`priority`].
 const PRIORITY: i32 = 1_000_000;
 pub const MAX_CHOICES: usize = 5;
+/// Longer questions cannot fit the dial, and wrapping them on every redraw is slow.
+pub const MAX_QUESTION: usize = 300;
 
 /// One question for [`super::Hub::ask`].
 pub struct Ask {
@@ -48,6 +50,7 @@ pub enum Answer {
 impl Ask {
     pub fn new(question: String, choices: Vec<(String, Option<Color>)>, font: Option<PathBuf>) -> Result<Self> {
         ensure!(!question.trim().is_empty(), "question is empty");
+        ensure!(question.chars().count() <= MAX_QUESTION, "the question is too long for the dial; keep it under {MAX_QUESTION} characters");
         ensure!((1..=MAX_CHOICES).contains(&choices.len()), "give 1 to {MAX_CHOICES} choices");
         let choices = choices
             .into_iter()
@@ -98,16 +101,16 @@ pub fn run(ask: &Ask, poll: &dyn Fn() -> Option<Answer>, waiting: &dyn Fn()) -> 
 }
 
 /// Older questions in front: when two agents ask at once, the first stays on the hub until it is
-/// answered and the second then takes its place, instead of hiding it. Each second of age
-/// counts one, from [`PRIORITY`] up.
+/// answered and the second then takes its place, instead of hiding it. Each tenth of a second of
+/// age counts one, from [`PRIORITY`] up.
 fn priority() -> i32 {
-    priority_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
+    priority_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64 / 100))
 }
 
-/// [`priority`] at `secs` since the Unix epoch: counts down from `i32::MAX` in 2026, and stays
-/// above [`PRIORITY`] for about 68 years.
-fn priority_at(secs: u64) -> i32 {
-    let since = i64::try_from(secs).unwrap_or(i64::MAX).saturating_sub(1_780_000_000);
+/// [`priority`] at `tenths` of a second since the Unix epoch: counts down from `i32::MAX` in
+/// 2026, and stays above [`PRIORITY`] for about 6 years; after that the newer question wins.
+fn priority_at(tenths: u64) -> i32 {
+    let since = i64::try_from(tenths).unwrap_or(i64::MAX).saturating_sub(17_800_000_000);
     let room = i64::from(i32::MAX - PRIORITY);
     PRIORITY + (room - since.clamp(0, room)) as i32
 }
@@ -202,8 +205,8 @@ mod tests {
 
     #[test]
     fn questions_rank_above_claims_and_older_ones_first() {
-        let now = 1_797_000_000;
-        assert!(priority_at(now - 60) > priority_at(now));
+        let now = 17_970_000_000;
+        assert!(priority_at(now - 1) > priority_at(now), "a tenth of a second apart");
         assert!(priority_at(now) > PRIORITY);
         assert_eq!(priority_at(0), i32::MAX);
         assert_eq!(priority_at(u64::MAX), PRIORITY);
