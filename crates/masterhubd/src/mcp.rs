@@ -5,9 +5,11 @@
 //! process holds no state and never opens a module. It refuses to start, and refuses each tool
 //! call, unless the config has `[app] mcp = true` (Settings › AI agents in the app).
 
+mod ask;
 mod tools;
 
 use std::io::{BufRead, Write};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result, bail};
 use masterhub_core::ipc::Request;
@@ -24,34 +26,108 @@ rollers; a profile can inherit controls it does not set from a `base` profile) a
 (follow: the profile follows the focused app; manual: the user steps through profiles; hybrid: \
 follow until a profile is pinned). Start with get_hub and list_profiles. Every edit is validated \
 like the app's and saved to the user's config at once; the hub and the app pick it up live. \
-Prefer the structured tools (set_key, set_dial, put_setup, ...) over put_config.";
+Prefer the structured tools (set_key, set_dial, put_setup, ...) over put_config. When you need \
+the user to pick from a short fixed set of options (2 to 5), call ask: it shows them on the \
+user's keys and waits for a press.";
 
 /// The running service, or a stand-in in tests.
 pub trait Hub {
     fn call(&self, request: Request) -> Result<Value>;
+    /// Ask on the keys and wait for a press (the `ask` tool).
+    fn ask(&self, ask: &ask::Ask) -> Result<ask::Answer>;
 }
 
 /// The service over its local socket, one connection per request.
-struct Service;
+struct Service {
+    calls: Arc<Mutex<Calls>>,
+}
+
+/// The request being answered, the requests the agent cancelled, and whether it went away.
+#[derive(Default)]
+struct Calls {
+    current: Option<String>,
+    /// The current request's `_meta.progressToken`, if the client wants progress.
+    progress: Option<Value>,
+    cancelled: std::collections::HashSet<String>,
+    closed: bool,
+}
+
+impl Calls {
+    fn current_cancelled(&self) -> bool {
+        self.current.as_ref().is_some_and(|id| self.cancelled.contains(id))
+    }
+}
 
 impl Hub for Service {
     fn call(&self, request: Request) -> Result<Value> {
         masterhub_core::ipc::call_once(request)
     }
+    fn ask(&self, a: &ask::Ask) -> Result<ask::Answer> {
+        let sent = std::cell::Cell::new(0u64);
+        let cancelled = || {
+            let c = self.calls.lock().unwrap();
+            c.current_cancelled() || c.closed
+        };
+        // Progress lets clients that restart their timeout on it keep waiting.
+        let waiting = || {
+            let Some(token) = self.calls.lock().unwrap().progress.clone() else { return };
+            sent.set(sent.get() + 1);
+            let note = json!({ "jsonrpc": "2.0", "method": "notifications/progress",
+                "params": { "progressToken": token, "progress": sent.get(), "message": "Waiting for a key press on the hub" } });
+            // Same thread as the main loop's stdout lock, which is reentrant.
+            let mut out = std::io::stdout().lock();
+            let _ = serde_json::to_writer(&mut out, &note).map_err(std::io::Error::from).and_then(|()| out.write_all(b"\n")).and_then(|()| out.flush());
+        };
+        ask::run(a, &cancelled, &waiting)
+    }
 }
 
 /// Serve on stdin/stdout until the agent closes stdin.
 pub fn run() -> Result<()> {
-    let hub = Service;
+    let calls = Arc::new(Mutex::new(Calls::default()));
+    let hub = Service { calls: calls.clone() };
     // Refuse to start when off, so the agent's MCP list shows the server as failed and why.
     check_enabled(&hub)?;
+    // Read on a thread, so a cancellation (or the agent quitting) reaches an `ask` that waits.
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let reader = calls.clone();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if let Ok(msg) = serde_json::from_str::<Value>(&line)
+                && msg.get("method").and_then(Value::as_str) == Some("notifications/cancelled")
+                && let Some(id) = msg.pointer("/params/requestId")
+            {
+                reader.lock().unwrap().cancelled.insert(id.to_string());
+            }
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+        reader.lock().unwrap().closed = true;
+    });
     let mut out = std::io::stdout().lock();
-    for line in std::io::stdin().lock().lines() {
-        let line = line.context("reading stdin")?;
+    for line in rx {
         if line.trim().is_empty() {
             continue;
         }
-        if let Some(reply) = handle_line(&hub, &line) {
+        let msg = serde_json::from_str::<Value>(&line).ok();
+        {
+            let mut c = calls.lock().unwrap();
+            c.current = msg.as_ref().and_then(|m| Some(m.get("id")?.to_string()));
+            c.progress = msg.as_ref().and_then(|m| m.pointer("/params/_meta/progressToken").cloned());
+        }
+        let reply = handle_line(&hub, &line);
+        let cancelled = {
+            let mut c = calls.lock().unwrap();
+            let cancelled = c.current_cancelled();
+            if let Some(id) = c.current.take() {
+                c.cancelled.remove(&id);
+            }
+            cancelled
+        };
+        // MCP: a cancelled request gets no response.
+        if let Some(reply) = reply.filter(|_| !cancelled) {
             let mut text = serde_json::to_vec(&reply)?;
             text.push(b'\n');
             out.write_all(&text)?;
@@ -190,6 +266,9 @@ pub(crate) mod tests {
                 _ => Value::Null,
             })
         }
+        fn ask(&self, a: &ask::Ask) -> Result<ask::Answer> {
+            Ok(ask::Answer::Chose(a.choices[0].0.clone()))
+        }
     }
 
     pub const ON: &str = "[app]\nmcp = true\n\n[[profile]]\nname = \"Desktop\"\n\n[[profile.page]]\nname = \"Main\"\n";
@@ -241,5 +320,23 @@ pub(crate) mod tests {
         let call = rpc(&hub, json!({"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_profiles","arguments":{}}})).unwrap();
         assert_eq!(call["result"].get("isError"), None);
         assert!(call["result"]["content"][0]["text"].as_str().unwrap().contains("Desktop"));
+    }
+
+    #[test]
+    fn ask_checks_its_input() {
+        let hub = FakeHub::new(ON);
+        let ask = |args: Value| call_tool(&hub, "ask", &args);
+        let ok = ask(json!({"question": "Ship it?", "choices": ["Yes", {"label": "No", "color": "#cf222e"}]}));
+        assert_eq!(ok.get("isError"), None);
+        assert!(ok["content"][0]["text"].as_str().unwrap().contains("\"Yes\""));
+        for bad in [
+            json!({"question": "Q", "choices": []}),
+            json!({"question": "Q", "choices": ["1", "2", "3", "4", "5", "6"]}),
+            json!({"question": " ", "choices": ["A"]}),
+            json!({"question": "Q", "choices": [""]}),
+            json!({"question": "Q", "choices": [{"label": "A", "color": "red"}]}),
+        ] {
+            assert_eq!(ask(bad.clone())["isError"], true, "{bad}");
+        }
     }
 }
