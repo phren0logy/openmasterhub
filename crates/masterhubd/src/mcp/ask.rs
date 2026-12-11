@@ -15,12 +15,12 @@ use interprocess::local_socket::Stream;
 use interprocess::local_socket::traits::Stream as _;
 use masterhub_core::config::{Color, Face};
 use masterhub_core::ipc::{ClaimState, Controls, DisplayImage, Event, Request, RequestMsg, Response, ServerMsg, TARGET_DIAL, write_line};
-use masterhub_core::render::{DIAL_SIZE, KEY_SIZE, Renderer};
+use masterhub_core::render::{DIAL_SIZE, KEY_SIZE, LiveData, Renderer};
 
 /// Colours for choices that name none.
 const PALETTE: [&str; 5] = ["#1f6feb", "#2da44e", "#cf222e", "#8250df", "#bf8700"];
-/// Above every ordinary claim, so the question is in front.
-const PRIORITY: i32 = 1000;
+/// Above every ordinary claim, so the question is in front; see [`priority`].
+const PRIORITY: i32 = 1_000_000;
 pub const MAX_CHOICES: usize = 5;
 
 /// One question for [`super::Hub::ask`].
@@ -29,6 +29,10 @@ pub struct Ask {
     /// Label and key colour, top row from the left.
     pub choices: Vec<(String, Color)>,
     pub font: Option<PathBuf>,
+    /// The name of the session that asks, shown above the question.
+    pub from: Option<String>,
+    /// The dial's ring: the config's `attention` colour.
+    pub ring: Color,
 }
 
 /// How an ask ended.
@@ -53,7 +57,7 @@ impl Ask {
                 Ok((label, color.unwrap_or_else(|| Color::parse(PALETTE[i]).expect("palette colour"))))
             })
             .collect::<Result<_>>()?;
-        Ok(Self { question, choices, font })
+        Ok(Self { question, choices, font, from: None, ring: Color::parse("#ff4000").expect("colour") })
     }
 }
 
@@ -84,13 +88,28 @@ pub fn run(ask: &Ask, poll: &dyn Fn() -> Option<Answer>, waiting: &dyn Fn()) -> 
         name: "Agent question".into(),
         controls: Controls { keys, dial: true, ..Default::default() },
         apps: Vec::new(),
-        priority: PRIORITY,
+        priority: priority(),
         program: Some("OpenMasterHUB MCP".into()),
     })?;
     let claim = r["claim"].as_u64().ok_or_else(|| anyhow!("the service gave no claim id"))?;
     let answer = wait(&mut conn, ask, claim, poll, waiting);
     let _ = conn.call(Request::Release { claim });
     answer
+}
+
+/// Older questions in front: when two agents ask at once, the first stays on the hub until it is
+/// answered and the second then takes its place, instead of hiding it. Each second of age
+/// counts one, from [`PRIORITY`] up.
+fn priority() -> i32 {
+    priority_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()))
+}
+
+/// [`priority`] at `secs` since the Unix epoch: counts down from `i32::MAX` in 2026, and stays
+/// above [`PRIORITY`] for about 68 years.
+fn priority_at(secs: u64) -> i32 {
+    let since = i64::try_from(secs).unwrap_or(i64::MAX).saturating_sub(1_780_000_000);
+    let room = i64::from(i32::MAX - PRIORITY);
+    PRIORITY + (room - since.clamp(0, room)) as i32
 }
 
 fn wait(conn: &mut Conn<'_>, ask: &Ask, claim: u64, poll: &dyn Fn() -> Option<Answer>, waiting: &dyn Fn()) -> Result<Answer> {
@@ -136,8 +155,13 @@ fn draw(conn: &mut Conn<'_>, ask: &Ask, renderer: &Renderer, c: &ClaimState) -> 
         let jpeg = renderer.render(&face, KEY_SIZE, None, None, c.key_turn)?;
         conn.call(Request::Frame { claim: c.claim, target: i as u8, jpeg: DisplayImage::new("", 0, &jpeg).jpeg })?;
     }
-    let face = Face { label: Some(ask.question.clone()), background: Color::parse("#101418"), text_color: white, ..Default::default() };
-    let jpeg = renderer.render(&face, DIAL_SIZE, None, None, c.dial_turn)?;
+    // A card: the asking session's name small on top, the question, a ring in the attention colour.
+    let card = LiveData::Question {
+        caption: ask.from.clone().unwrap_or_else(|| "Question".into()),
+        text: ask.question.clone(),
+        ring: ask.ring.0,
+    };
+    let jpeg = renderer.render(&Face::default(), DIAL_SIZE, None, Some(&card), c.dial_turn)?;
     conn.call(Request::Frame { claim: c.claim, target: TARGET_DIAL, jpeg: DisplayImage::new("", 0, &jpeg).jpeg })?;
     Ok(())
 }
@@ -169,5 +193,19 @@ impl Conn<'_> {
                 other => self.kept.push_back(other),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn questions_rank_above_claims_and_older_ones_first() {
+        let now = 1_797_000_000;
+        assert!(priority_at(now - 60) > priority_at(now));
+        assert!(priority_at(now) > PRIORITY);
+        assert_eq!(priority_at(0), i32::MAX);
+        assert_eq!(priority_at(u64::MAX), PRIORITY);
     }
 }
