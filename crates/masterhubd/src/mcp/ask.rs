@@ -1,8 +1,8 @@
 //! The `ask` tool: show a question on the dial and its choices on the top row of keys, and wait
 //! for a press. It has no timeout of its own: the question stays up until a key or the dial is
-//! pressed, or the agent's client cancels the call or goes away (the client's own timeout). It
-//! takes the keys with a live-surface claim on its own connection, so the profile's keys come
-//! back as soon as it returns or the process ends.
+//! pressed, or `poll` ends it (the agent's client answered the same question, cancelled the call
+//! or went away). It takes the keys with a live-surface claim on its own connection, so the
+//! profile's keys come back as soon as it returns or the process ends.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader};
@@ -35,7 +35,7 @@ pub struct Ask {
 #[derive(Debug, PartialEq)]
 pub enum Answer {
     Chose(String),
-    /// The dial was pressed: answer in the chat instead.
+    /// The dial was pressed, or the client's form declined: answer in the chat instead.
     Dismissed,
     /// The agent cancelled the call or went away.
     Cancelled,
@@ -60,8 +60,9 @@ impl Ask {
 /// How often [`run`] calls `waiting`, e.g. to send the client a progress notification.
 pub const TICK: Duration = Duration::from_secs(10);
 
-/// Ask on the hub; `cancelled` is polled while waiting, and `waiting` called every [`TICK`].
-pub fn run(ask: &Ask, cancelled: &dyn Fn() -> bool, waiting: &dyn Fn()) -> Result<Answer> {
+/// Ask on the hub. `poll` is called while waiting and ends the ask with its answer; `waiting`
+/// is called every [`TICK`].
+pub fn run(ask: &Ask, poll: &dyn Fn() -> Option<Answer>, waiting: &dyn Fn()) -> Result<Answer> {
     let stream = Stream::connect(masterhub_core::ipc::socket_name()?).context("the masterhubd service is not running")?;
     let (recv, mut send) = stream.split();
     let (tx, rx) = channel();
@@ -87,18 +88,18 @@ pub fn run(ask: &Ask, cancelled: &dyn Fn() -> bool, waiting: &dyn Fn()) -> Resul
         program: Some("OpenMasterHUB MCP".into()),
     })?;
     let claim = r["claim"].as_u64().ok_or_else(|| anyhow!("the service gave no claim id"))?;
-    let answer = wait(&mut conn, ask, claim, cancelled, waiting);
+    let answer = wait(&mut conn, ask, claim, poll, waiting);
     let _ = conn.call(Request::Release { claim });
     answer
 }
 
-fn wait(conn: &mut Conn<'_>, ask: &Ask, claim: u64, cancelled: &dyn Fn() -> bool, waiting: &dyn Fn()) -> Result<Answer> {
+fn wait(conn: &mut Conn<'_>, ask: &Ask, claim: u64, poll: &dyn Fn() -> Option<Answer>, waiting: &dyn Fn()) -> Result<Answer> {
     let renderer = Renderer::new(ask.font.as_deref());
     let mut tick = Instant::now() + TICK;
     let mut drawn = false;
     loop {
-        if cancelled() {
-            return Ok(Answer::Cancelled);
+        if let Some(answer) = poll() {
+            return Ok(answer);
         }
         if Instant::now() >= tick {
             waiting();

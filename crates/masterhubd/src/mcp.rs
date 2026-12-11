@@ -28,7 +28,7 @@ follow until a profile is pinned). Start with get_hub and list_profiles. Every e
 like the app's and saved to the user's config at once; the hub and the app pick it up live. \
 Prefer the structured tools (set_key, set_dial, put_setup, ...) over put_config. When you need \
 the user to pick from a short fixed set of options (2 to 5), call ask: it shows them on the \
-user's keys and waits for a press.";
+user's keys (and as a form in your client, if it shows forms) and waits for an answer.";
 
 /// The running service, or a stand-in in tests.
 pub trait Hub {
@@ -42,7 +42,8 @@ struct Service {
     calls: Arc<Mutex<Calls>>,
 }
 
-/// The request being answered, the requests the agent cancelled, and whether it went away.
+/// What the stdin reader shares with the main loop: the request being answered, the requests
+/// the agent cancelled, whether it went away, and the answer to our own elicitation request.
 #[derive(Default)]
 struct Calls {
     current: Option<String>,
@@ -50,6 +51,12 @@ struct Calls {
     progress: Option<Value>,
     cancelled: std::collections::HashSet<String>,
     closed: bool,
+    /// From `initialize`: the protocol revision, and whether the client shows forms.
+    protocol: &'static str,
+    elicitation: bool,
+    /// The id of our pending `elicitation/create` (as JSON text), and the client's reply.
+    awaiting: Option<String>,
+    reply: Option<Value>,
 }
 
 impl Calls {
@@ -58,47 +65,172 @@ impl Calls {
     }
 }
 
+/// Our own requests to the client have string ids with this prefix.
+const OWN_ID: &str = "openmasterhub-";
+
+impl Service {
+    /// Write a message to the agent. Called on the main loop's thread, whose stdout lock is
+    /// reentrant.
+    fn send(&self, msg: &Value) {
+        let mut out = std::io::stdout().lock();
+        let mut line = serde_json::to_vec(msg).unwrap_or_default();
+        line.push(b'\n');
+        let _ = out.write_all(&line).and_then(|()| out.flush());
+    }
+
+    /// Ask the client to show the same question as a form, if it can; the request's id.
+    fn elicit(&self, a: &ask::Ask) -> Option<String> {
+        let (protocol, form) = {
+            let c = self.calls.lock().unwrap();
+            (c.protocol, c.elicitation)
+        };
+        if !form {
+            return None;
+        }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = json!(format!("{OWN_ID}ask-{}", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+        let mut params = json!({
+            "message": a.question,
+            "requestedSchema": {
+                "type": "object",
+                "properties": { "choice": { "type": "string", "title": "Answer", "enum": a.choices.iter().map(|c| &c.0).collect::<Vec<_>>() } },
+                "required": ["choice"],
+            },
+        });
+        if protocol >= "2025-11-25" {
+            params["mode"] = json!("form");
+        }
+        let key = id.to_string();
+        {
+            let mut c = self.calls.lock().unwrap();
+            c.awaiting = Some(key.clone());
+            c.reply = None;
+        }
+        self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": "elicitation/create", "params": params }));
+        Some(key)
+    }
+}
+
+/// The client's reply to the ask's form: a choice, or "answer in the chat" (declined). `None`
+/// when it closed the form or failed: the question stays on the keys.
+fn elicited(reply: &Value, a: &ask::Ask) -> Option<ask::Answer> {
+    if let Some(e) = reply.get("error") {
+        log::info!("ask: the client's form failed: {e}");
+        return None;
+    }
+    match reply.pointer("/result/action").and_then(Value::as_str) {
+        Some("accept") => {
+            let choice = reply.pointer("/result/content/choice").and_then(Value::as_str)?;
+            a.choices.iter().find(|c| c.0 == choice).map(|c| ask::Answer::Chose(c.0.clone()))
+        }
+        Some("decline") => Some(ask::Answer::Dismissed),
+        _ => None,
+    }
+}
+
 impl Hub for Service {
     fn call(&self, request: Request) -> Result<Value> {
         masterhub_core::ipc::call_once(request)
     }
+
+    /// On the keys and, if the client shows forms, in the client too: the first answer wins and
+    /// the other is withdrawn.
     fn ask(&self, a: &ask::Ask) -> Result<ask::Answer> {
-        let sent = std::cell::Cell::new(0u64);
-        let cancelled = || {
-            let c = self.calls.lock().unwrap();
-            c.current_cancelled() || c.closed
+        let form = self.elicit(a);
+        let pending = std::cell::Cell::new(form.is_some());
+        let poll = || {
+            let mut c = self.calls.lock().unwrap();
+            if c.current_cancelled() || c.closed {
+                return Some(ask::Answer::Cancelled);
+            }
+            let reply = c.reply.take()?;
+            pending.set(false);
+            c.awaiting = None;
+            elicited(&reply, a)
         };
+        let sent = std::cell::Cell::new(0u64);
         // Progress lets clients that restart their timeout on it keep waiting.
         let waiting = || {
             let Some(token) = self.calls.lock().unwrap().progress.clone() else { return };
             sent.set(sent.get() + 1);
-            let note = json!({ "jsonrpc": "2.0", "method": "notifications/progress",
-                "params": { "progressToken": token, "progress": sent.get(), "message": "Waiting for a key press on the hub" } });
-            // Same thread as the main loop's stdout lock, which is reentrant.
-            let mut out = std::io::stdout().lock();
-            let _ = serde_json::to_writer(&mut out, &note).map_err(std::io::Error::from).and_then(|()| out.write_all(b"\n")).and_then(|()| out.flush());
+            self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/progress",
+                "params": { "progressToken": token, "progress": sent.get(), "message": "Waiting for an answer" } }));
         };
-        ask::run(a, &cancelled, &waiting)
+        let answer = match ask::run(a, &poll, &waiting) {
+            // No keys (the service is down): the form alone.
+            Err(e) if pending.get() => {
+                log::warn!("ask: {e:#}; asking in the client only");
+                let mut tick = std::time::Instant::now() + ask::TICK;
+                loop {
+                    if let Some(answer) = poll() {
+                        break Ok(answer);
+                    }
+                    if !pending.get() {
+                        break Err(e);
+                    }
+                    if std::time::Instant::now() >= tick {
+                        waiting();
+                        tick += ask::TICK;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+            }
+            r => r,
+        };
+        if let Some(id) = form.filter(|_| pending.get()) {
+            // Answered on the keys (or cancelled): take the form back.
+            self.calls.lock().unwrap().awaiting = None;
+            let id: Value = serde_json::from_str(&id).unwrap_or_default();
+            self.send(&json!({ "jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": { "requestId": id, "reason": "answered on the MasterHUB" } }));
+        }
+        answer
     }
+}
+
+/// The protocol revision to answer an `initialize` asking for `asked` with.
+fn negotiate(asked: &str) -> &'static str {
+    PROTOCOL_VERSIONS.iter().find(|v| **v == asked).unwrap_or(&PROTOCOL_VERSIONS[0])
 }
 
 /// Serve on stdin/stdout until the agent closes stdin.
 pub fn run() -> Result<()> {
-    let calls = Arc::new(Mutex::new(Calls::default()));
+    let calls = Arc::new(Mutex::new(Calls { protocol: PROTOCOL_VERSIONS[0], ..Default::default() }));
     let hub = Service { calls: calls.clone() };
     // Refuse to start when off, so the agent's MCP list shows the server as failed and why.
     check_enabled(&hub)?;
-    // Read on a thread, so a cancellation (or the agent quitting) reaches an `ask` that waits.
+    // Read on a thread, so a cancellation, the agent quitting or the reply to our own request
+    // reaches an `ask` that waits.
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     let reader = calls.clone();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
-            if let Ok(msg) = serde_json::from_str::<Value>(&line)
-                && msg.get("method").and_then(Value::as_str) == Some("notifications/cancelled")
-                && let Some(id) = msg.pointer("/params/requestId")
-            {
-                reader.lock().unwrap().cancelled.insert(id.to_string());
+            if let Ok(msg) = serde_json::from_str::<Value>(&line) {
+                let method = msg.get("method").and_then(Value::as_str);
+                if method == Some("notifications/cancelled")
+                    && let Some(id) = msg.pointer("/params/requestId")
+                {
+                    reader.lock().unwrap().cancelled.insert(id.to_string());
+                }
+                if method.is_none()
+                    && let Some(id) = msg.get("id")
+                {
+                    // A reply to our own request: keep it if it is still wanted.
+                    let mut c = reader.lock().unwrap();
+                    if c.awaiting.as_deref() == Some(&id.to_string()) {
+                        c.reply = Some(msg);
+                    }
+                    continue;
+                }
+                if method == Some("initialize") {
+                    let mut c = reader.lock().unwrap();
+                    c.protocol = negotiate(msg.pointer("/params/protocolVersion").and_then(Value::as_str).unwrap_or_default());
+                    // A client that shows only URL forms says so with `url` alone.
+                    c.elicitation = msg.pointer("/params/capabilities/elicitation").is_some_and(|e| {
+                        e.as_object().is_some_and(|o| o.contains_key("form") || !o.contains_key("url"))
+                    });
+                }
             }
             if tx.send(line).is_err() {
                 break;
@@ -178,8 +310,7 @@ fn handle_line(hub: &dyn Hub, line: &str) -> Option<Value> {
 }
 
 fn initialize(params: &Value) -> Value {
-    let asked = params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
-    let version = PROTOCOL_VERSIONS.iter().find(|v| **v == asked).unwrap_or(&PROTOCOL_VERSIONS[0]);
+    let version = negotiate(params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default());
     json!({
         "protocolVersion": version,
         "capabilities": { "tools": { "listChanged": false } },
@@ -338,5 +469,19 @@ pub(crate) mod tests {
         ] {
             assert_eq!(ask(bad.clone())["isError"], true, "{bad}");
         }
+    }
+
+    #[test]
+    fn form_replies() {
+        let a = ask::Ask::new("Ship it?".into(), vec![("Yes".into(), None), ("No".into(), None)], None).unwrap();
+        let reply = |result: Value| elicited(&json!({ "jsonrpc": "2.0", "id": "x", "result": result }), &a);
+        assert_eq!(reply(json!({"action": "accept", "content": {"choice": "No"}})), Some(ask::Answer::Chose("No".into())));
+        assert_eq!(reply(json!({"action": "decline"})), Some(ask::Answer::Dismissed));
+        // Closed, unknown or failed: the question stays on the keys.
+        assert_eq!(reply(json!({"action": "cancel"})), None);
+        assert_eq!(reply(json!({"action": "accept", "content": {"choice": "Maybe"}})), None);
+        assert_eq!(elicited(&json!({"id": "x", "error": {"code": -32601, "message": "no"}}), &a), None);
+        assert_eq!(negotiate("2025-06-18"), "2025-06-18");
+        assert_eq!(negotiate("1999-01-01"), PROTOCOL_VERSIONS[0]);
     }
 }
