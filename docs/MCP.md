@@ -100,13 +100,14 @@ In a Claude Code session, both find the session that started the MCP server (thr
 parent processes and `~/.claude/sessions/`):
 
 - While `ask` waits, the session counts as waiting for you: the Base flashes and its key turns
-  to the attention colour, as for Claude's own questions. The dial shows the session's name
-  above the question.
+  to the attention colour, as for Claude's own questions. This needs the hooks in
+  [Claude Code](CLAUDE_CODE.md#set-up), which set it back however the call ends. The dial
+  shows the session's name above the question, which can be up to 300 characters.
 - When two sessions ask at once, the first question stays until it is answered, then the
   second takes its place.
-- `set_status` needs the session to be known to the service (the hooks in
-  [Claude Code](CLAUDE_CODE.md#set-up) report it). The line is cleared when the agent's turn
-  ends, so it never shows something stale.
+- `set_status` needs the service to list the session, which it does within seconds of the
+  session starting. The line is cleared when the agent's turn ends (reported by the hooks, or
+  seen in the session file), so it never shows something stale.
 
 Outside Claude Code, `ask` still works (without the session name and the flashing) and
 `set_status` returns an error.

@@ -494,10 +494,6 @@ impl Controller {
                         if let Some(d) = detail {
                             r.detail = d;
                         }
-                        // The turn ended: what the agent said it was doing no longer holds.
-                        if status == Status::Ready {
-                            r.note = None;
-                        }
                         (r.pid, r.file, r.discovered, r.remote, r.reported) = (pid, file, false, false, Instant::now());
                         self.statuses.insert(source, r);
                     }
@@ -2560,7 +2556,12 @@ impl Reporter {
     }
 
     /// Set the status; whether it changed. `seq` stamps the change (`Controller::reports`).
+    /// Ready ends the turn on every path (hook, session file, timeout), and with it what the
+    /// agent said it was doing.
     fn set(&mut self, status: Status, seq: &mut u64) -> bool {
+        if status == Status::Ready {
+            self.note = None;
+        }
         if self.status == status {
             return false;
         }
@@ -2947,6 +2948,13 @@ press = { page = "One" }
         assert_eq!(note(&c), Some(fixing));
         status(&mut c, Status::Ready);
         assert_eq!(note(&c), None);
+        // Ready without a hook (the session file went idle, or a timeout) ends the turn too.
+        c.handle(Msg::SetNote { source: "claude:a".into(), note: Some(SessionNote { text: "x".into(), ..Default::default() }) });
+        let r = c.statuses.get_mut("claude:a").unwrap();
+        r.set(Status::Working, &mut 0);
+        assert!(r.note.is_some());
+        r.set(Status::Ready, &mut 0);
+        assert!(r.note.is_none());
     }
 
     #[test]

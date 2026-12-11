@@ -851,6 +851,9 @@ fn ask(hub: &dyn Hub, a: &Args) -> Result<Value> {
     let session = hub.session();
     q.from = session.as_ref().and_then(|s| s.name.clone());
     // The session waits for the user: flash the Base and its key, as for Claude's own questions.
+    // Only when its hooks report it: they set it back when the call ends however it ends, and a
+    // report here would stop the service following the session file of one they do not report.
+    let session = session.filter(|s| hooked(hub, &s.source));
     if let Some(s) = &session {
         report(hub, s, masterhub_core::ipc::Status::Attention, "Asks you");
     }
@@ -863,6 +866,15 @@ fn ask(hub: &dyn Hub, a: &Args) -> Result<Value> {
         Answer::Dismissed => json!({ "answer": null, "reason": "the user chose to answer in the chat instead; ask there" }),
         Answer::Cancelled => json!({ "answer": null, "reason": "cancelled" }),
     })
+}
+
+/// Whether the Claude Code hooks report `source`: their reports carry the transcript, which the
+/// service's own discovery from the session file does not.
+fn hooked(hub: &dyn Hub, source: &str) -> bool {
+    hub.call(Request::GetSessions)
+        .ok()
+        .and_then(|v| serde_json::from_value::<Vec<masterhub_core::ipc::SessionInfo>>(v).ok())
+        .is_some_and(|list| list.iter().any(|x| x.source == source && x.detail.transcript.is_some()))
 }
 
 /// Report the session's status as its hooks would; the service may not be running.
@@ -899,7 +911,7 @@ fn set_status(hub: &dyn Hub, a: &Args) -> Result<Value> {
         serde_json::from_value(hub.call(Request::GetSessions)?).context("reading the open sessions")?;
     ensure!(
         sessions.iter().any(|x| x.source == s.source),
-        "the hub does not know this session yet; it appears once the Claude Code hooks report it (docs/CLAUDE_CODE.md)"
+        "the hub does not know this session yet; try again in a few seconds"
     );
     let shown = note.is_some();
     hub.call(Request::SetNote { source: s.source, note })?;
