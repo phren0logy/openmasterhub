@@ -21,6 +21,8 @@ use masterhub_core::render::{DIAL_SIZE, KEY_SIZE, LiveData, Renderer};
 const PALETTE: [&str; 5] = ["#1f6feb", "#2da44e", "#cf222e", "#8250df", "#bf8700"];
 /// Above every ordinary claim, so the question is in front; see [`priority`].
 const PRIORITY: i32 = 1_000_000;
+const QUESTION_NAME: &str = "Agent question";
+const QUESTION_PROGRAM: &str = "OpenMasterHUB MCP";
 pub const MAX_CHOICES: usize = 5;
 /// Longer questions cannot fit the dial, and wrapping them on every redraw is slow.
 pub const MAX_QUESTION: usize = 300;
@@ -86,13 +88,12 @@ pub fn run(ask: &Ask, poll: &dyn Fn() -> Option<Answer>, waiting: &dyn Fn()) -> 
         }
     });
     let mut conn = Conn { send: &mut send, rx, kept: VecDeque::new(), next: 1 };
-    let keys: Vec<u8> = (0..ask.choices.len() as u8).collect();
     let r = conn.call(Request::Claim {
-        name: "Agent question".into(),
-        controls: Controls { keys, dial: true, ..Default::default() },
+        name: QUESTION_NAME.into(),
+        controls: question_controls(),
         apps: Vec::new(),
         priority: priority(),
-        program: Some("OpenMasterHUB MCP".into()),
+        program: Some(QUESTION_PROGRAM.into()),
     })?;
     let claim = r["claim"].as_u64().ok_or_else(|| anyhow!("the service gave no claim id"))?;
     let answer = wait(&mut conn, ask, claim, poll, waiting);
@@ -100,9 +101,19 @@ pub fn run(ask: &Ask, poll: &dyn Fn() -> Option<Answer>, waiting: &dyn Fn()) -> 
     answer
 }
 
-/// Older questions in front: when two agents ask at once, the first stays on the hub until it is
-/// answered and the second then takes its place, instead of hiding it. Each tenth of a second of
-/// age counts one, from [`PRIORITY`] up.
+fn question_controls() -> Controls {
+    Controls { keys: (0..MAX_CHOICES as u8).collect(), dial: true, ..Default::default() }
+}
+
+pub(crate) fn claim_priority(name: &str, program: Option<&str>, priority: i32, claim: u64) -> i32 {
+    if name == QUESTION_NAME && program == Some(QUESTION_PROGRAM) && priority >= PRIORITY {
+        i32::MAX - claim.min((i32::MAX - PRIORITY) as u64) as i32
+    } else {
+        priority
+    }
+}
+
+/// Fallback for older services that do not order questions by claim id.
 fn priority() -> i32 {
     priority_at(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64 / 100))
 }
@@ -137,6 +148,9 @@ fn wait(conn: &mut Conn<'_>, ask: &Ask, claim: u64, poll: &dyn Fn() -> Option<An
                 draw(conn, ask, &renderer, &c)?;
                 drawn = true;
             }
+            ServerMsg::Event(Event::Claims(list)) if drawn && !list.iter().any(|entry| entry.claim == claim) => {
+                return Ok(Answer::Cancelled);
+            }
             ServerMsg::Event(Event::Input(i)) if i.claim == Some(claim) && i.event == "down" => match i.control.as_str() {
                 "key" => {
                     if let Some((label, _)) = ask.choices.get(i.index as usize) {
@@ -153,10 +167,13 @@ fn wait(conn: &mut Conn<'_>, ask: &Ask, claim: u64, poll: &dyn Fn() -> Option<An
 
 fn draw(conn: &mut Conn<'_>, ask: &Ask, renderer: &Renderer, c: &ClaimState) -> Result<()> {
     let white = Color::parse("#ffffff");
-    for (i, (label, color)) in ask.choices.iter().enumerate() {
-        let face = Face { label: Some(label.clone()), background: Some(*color), text_color: white, ..Default::default() };
+    for index in question_controls().keys {
+        let face = match ask.choices.get(usize::from(index)) {
+            Some((label, color)) => Face { label: Some(label.clone()), background: Some(*color), text_color: white, ..Default::default() },
+            None => Face { background: Color::parse("#000000"), ..Default::default() },
+        };
         let jpeg = renderer.render(&face, KEY_SIZE, None, None, c.key_turn)?;
-        conn.call(Request::Frame { claim: c.claim, target: i as u8, jpeg: DisplayImage::new("", 0, &jpeg).jpeg })?;
+        conn.call(Request::Frame { claim: c.claim, target: index, jpeg: DisplayImage::new("", 0, &jpeg).jpeg })?;
     }
     // A card: the asking session's name small on top, the question, a ring in the attention colour.
     let card = LiveData::Question {
@@ -202,6 +219,72 @@ impl Conn<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn input(claim: u64, control: &str, index: u8, event: &str) -> Event {
+        Event::Input(masterhub_core::ipc::InputMsg {
+            serial: String::new(), control: control.into(), index, event: event.into(), value: None, claim: Some(claim),
+        })
+    }
+
+    fn simulate(events: Vec<Event>) -> Answer {
+        let ask = Ask::new("Continue?".into(), vec![("Yes".into(), None), ("No".into(), None)], None).unwrap();
+        let state: ClaimState = serde_json::from_value(serde_json::json!({
+            "claim": 7, "name": "Agent question", "active": true, "owns": question_controls(), "key_turn": 0, "dial_turn": 0
+        })).unwrap();
+        assert_eq!(state.owns.keys, [0, 1, 2, 3, 4]);
+        assert!(state.owns.dial);
+        let (sender, rx) = channel();
+        sender.send(ServerMsg::Event(Event::Claims(vec![]))).unwrap();
+        sender.send(ServerMsg::Event(Event::Claim(state))).unwrap();
+        for event in events {
+            sender.send(ServerMsg::Event(event)).unwrap();
+        }
+        for id in 1..=6 {
+            sender.send(ServerMsg::Response(Response { id, result: None, error: None })).unwrap();
+        }
+        drop(sender);
+        let mut frames = Vec::new();
+        let mut conn = Conn { send: &mut frames, rx, kept: VecDeque::new(), next: 1 };
+        let answer = wait(&mut conn, &ask, 7, &|| None, &|| {}).unwrap();
+        let displays: Vec<_> = frames.lines().map(|line| {
+            let message: RequestMsg = serde_json::from_str(&line.unwrap()).unwrap();
+            let Request::Frame { claim: 7, target, jpeg } = message.request else { panic!("expected a question frame") };
+            (target, jpeg)
+        }).collect();
+        assert_eq!(displays.iter().map(|frame| frame.0).collect::<Vec<_>>(), [0, 1, 2, 3, 4, TARGET_DIAL]);
+        assert_ne!(displays[1].1, displays[2].1);
+        assert_eq!(displays[2].1, displays[4].1);
+        answer
+    }
+
+    #[test]
+    fn only_a_press_on_an_offered_choice_answers() {
+        let answer = simulate(vec![
+            input(8, "key", 0, "down"),
+            input(7, "key", 0, "up"),
+            input(7, "key", 4, "down"),
+            input(7, "dial", 0, "cw"),
+            input(7, "key", 1, "down"),
+            input(7, "key", 0, "down"),
+        ]);
+        assert_eq!(answer, Answer::Chose("No".into()));
+    }
+
+    #[test]
+    fn dial_dismisses_but_external_release_cancels() {
+        assert_eq!(simulate(vec![input(7, "dial", 0, "down")]), Answer::Dismissed);
+        assert_eq!(simulate(vec![Event::Claims(vec![])]), Answer::Cancelled);
+    }
+
+    #[test]
+    fn same_tick_questions_use_arrival_order_without_changing_other_claims() {
+        let priority = priority_at(17_970_000_000);
+        let queued = |id| claim_priority(QUESTION_NAME, Some(QUESTION_PROGRAM), priority, id);
+        assert!(queued(1) > queued(2));
+        assert_eq!(queued(u64::MAX), PRIORITY);
+        assert_eq!(claim_priority(QUESTION_NAME, None, priority, 1), priority);
+        assert_eq!(claim_priority("Other", Some(QUESTION_PROGRAM), priority, 1), priority);
+    }
 
     #[test]
     fn questions_rank_above_claims_and_older_ones_first() {

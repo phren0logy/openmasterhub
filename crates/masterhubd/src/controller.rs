@@ -495,13 +495,18 @@ impl Controller {
                 log::debug!("status {source}: {status:?}{}", if background { " (background)" } else { "" });
                 match status {
                     Some(status) => {
-                        let file = pid.filter(|_| source.starts_with("claude:")).and_then(SessionFile::of);
+                        let mut file = pid.filter(|_| source.starts_with("claude:")).and_then(SessionFile::of);
                         let old = self.statuses.remove(&source);
                         let status = reported_status(old.as_ref().map(|r| r.status), status, background);
                         let mut r = old.unwrap_or_else(|| Reporter::new(status, pid, None, &mut self.reports));
                         r.set(status, &mut self.reports);
                         if let Some(d) = detail {
                             r.detail = d;
+                        }
+                        if source.starts_with("codex:") {
+                            let project = r.detail.cwd.as_deref().and_then(|cwd| std::path::Path::new(cwd).file_name());
+                            let name = project.map_or_else(|| "Codex".into(), |name| format!("Codex · {}", name.to_string_lossy()));
+                            file = Some(SessionFile { name: Some(name), ..Default::default() });
                         }
                         (r.pid, r.file, r.discovered, r.remote, r.reported) = (pid, file, false, false, Instant::now());
                         self.statuses.insert(source, r);
@@ -1727,10 +1732,13 @@ impl Controller {
 
     // ───────────────────────────── Claude Code sessions ─────────────────────────────
 
-    /// Open Claude Code sessions in the configured order (`[status] sort`).
+    /// Open agent sessions in the configured order (`[status] sort`).
     fn sessions(&self) -> Vec<&Reporter> {
         let mut v: Vec<&Reporter> =
-            self.statuses.iter().filter(|(source, _)| source.starts_with("claude:")).map(|(_, r)| r).collect();
+            self.statuses.iter()
+                .filter(|(source, _)| source.starts_with("claude:") || source.starts_with("codex:"))
+                .map(|(_, reporter)| reporter)
+                .collect();
         sort_sessions(&mut v, self.config.status.sort);
         v
     }
@@ -2955,6 +2963,33 @@ press = { page = "One" }
         assert_eq!((r.changed, seq), (0, 7));
         assert!(r.set(Status::Ready, &mut seq));
         assert_eq!((r.status, r.changed, seq), (Status::Ready, 7, 8));
+    }
+
+    #[test]
+    fn codex_and_claude_share_slots_not_notes() {
+        let mut controller = controller("[[profile]]\nname = \"A\"\n");
+        let report = |controller: &mut Controller, source: &str, status| {
+            controller.handle(Msg::SetStatus {
+                source: source.into(), status, pid: None, background: false,
+                detail: Some(masterhub_core::ipc::SessionDetail { cwd: Some("/src/demo".into()), ..Default::default() }),
+            });
+        };
+        report(&mut controller, "claude:a", Some(Status::Working));
+        report(&mut controller, "codex:a", Some(Status::Working));
+        controller.handle(Msg::SetNote {
+            source: "codex:a".into(),
+            note: Some(masterhub_core::ipc::SessionNote { text: "Testing".into(), ..Default::default() }),
+        });
+        let sessions = controller.snapshot.lock().unwrap().sessions.clone();
+        assert_eq!(sessions.len(), 2);
+        let codex = sessions.iter().find(|session| session.source == "codex:a").unwrap();
+        assert_eq!(codex.name, "Codex · demo");
+        assert_eq!(codex.note.as_ref().unwrap().text, "Testing");
+        assert!(controller.statuses["claude:a"].note.is_none());
+        report(&mut controller, "codex:a", Some(Status::Ready));
+        assert!(controller.statuses["codex:a"].note.is_none());
+        report(&mut controller, "codex:a", None);
+        assert_eq!(controller.sessions().len(), 1);
     }
 
     #[test]

@@ -144,7 +144,7 @@ pub fn claude_hooks_status(state: State<AppState>) -> HookStatus {
         installed: hooks > 0,
         path: if cfg!(windows) { "~\\.claude\\settings.json" } else { "~/.claude/settings.json" }.to_owned(),
         hooks,
-        last_event_secs: sessions.iter().map(|s| now.saturating_sub(s.since) / 1000).min(),
+        last_event_secs: sessions.iter().filter(|s| s.source.starts_with("claude:")).map(|s| now.saturating_sub(s.since) / 1000).min(),
     }
 }
 

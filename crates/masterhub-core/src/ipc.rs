@@ -572,10 +572,23 @@ pub fn socket_name() -> Result<Name<'static>> {
 }
 
 /// Unix socket path: `$XDG_RUNTIME_DIR/openmasterhub.sock` (a directory only the user can
-/// enter), else the user's temp directory.
+/// enter), else a private Linux runtime directory or the user's temp directory.
 #[cfg(not(any(windows, target_os = "macos")))]
 pub fn socket_path() -> std::path::PathBuf {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    let dir = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from).unwrap_or_else(|| {
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if let Ok(process) = std::fs::metadata("/proc/self") {
+                let uid = process.uid();
+                let runtime = std::path::PathBuf::from(format!("/run/user/{uid}"));
+                if runtime.symlink_metadata().is_ok_and(|dir| dir.is_dir() && dir.uid() == uid && dir.mode() & 0o077 == 0) {
+                    return runtime;
+                }
+            }
+        }
+        std::env::temp_dir()
+    });
     dir.join("openmasterhub.sock")
 }
 

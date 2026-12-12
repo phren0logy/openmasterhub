@@ -8,6 +8,8 @@
 mod ask;
 mod tools;
 
+pub(crate) use ask::claim_priority;
+
 use std::io::{BufRead, Write};
 use std::sync::{Arc, Mutex};
 
@@ -529,6 +531,29 @@ pub(crate) mod tests {
             detail: Default::default(),
             note: None,
         });
+    }
+
+    #[test]
+    fn codex_tools_target_the_named_thread_only() {
+        let hub = FakeHub::new(ON);
+        known(&hub);
+        {
+            let mut sessions = hub.sessions.lock().unwrap();
+            for id in ["s1", "s2"] {
+                let mut session = sessions[0].clone();
+                session.source = format!("codex:{id}");
+                session.name = format!("Codex {id}");
+                sessions.push(session);
+            }
+        }
+        let wrong = call_tool(&hub, "set_status", &json!({"text":"testing","codex_thread_id":"missing"}));
+        assert_eq!(wrong["isError"], true);
+        let result = call_tool(&hub, "set_status", &json!({"text":"testing","codex_thread_id":"s2"}));
+        assert_eq!(result.get("isError"), None);
+        assert!(matches!(hub.sent.lock().unwrap().last(), Some(Request::SetNote { source, .. }) if source == "codex:s2"));
+        call_tool(&hub, "ask", &json!({"question":"Proceed?", "choices":["Yes","No"], "codex_thread_id":"s1"}));
+        assert_eq!(hub.asked.lock().unwrap().as_ref().unwrap().0.as_deref(), Some("Codex s1"));
+        assert!(!hub.sent.lock().unwrap().iter().any(|request| matches!(request, Request::SetStatus { .. })));
     }
 
     #[test]

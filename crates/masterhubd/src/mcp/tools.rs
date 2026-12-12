@@ -325,6 +325,7 @@ const TOOLS: &[Tool] = &[
             (
                 json!({
                     "question": { "type": "string", "description": "Short question, shown on the round dial screen" },
+                    "codex_thread_id": codex_thread_param(),
                     "choices": {
                         "type": "array", "minItems": 1, "maxItems": 5,
                         "description": "Top-row keys from the left: a label, or {label, color}",
@@ -341,12 +342,13 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "set_status",
         title: "Say what you are doing, on the dial",
-        description: "Show one short line about what you are doing now on the user's hub, next to your Claude Code session's status (a dial with a `claude_session` widget shows it). Call it at milestones of a long task, not for every step: when you start it, when you move to a different part, and with done/total when you work through a known number of items. Keep it under about 30 characters, in plain words (\"Fixing the tilt test\", \"Migrating 3 of 5 tables\"). It is cleared when your turn ends, so do not clear it yourself; pass text null only when it no longer holds mid-turn. Works only in a Claude Code session.",
+        description: "Show one short line about what you are doing now on the user's hub, next to your Claude Code or Codex session's status (a dial with a `claude_session` widget shows it). Call it at milestones of a long task, not for every step. Keep it under about 30 characters. It is cleared when your turn ends; pass text null to clear it mid-turn. Codex needs the OpenMasterHUB hooks and your codex_thread_id.",
         kind: Kind::Live,
         params: || {
             (
                 json!({
                     "text": { "type": ["string", "null"], "description": "What you are doing, about 30 characters; null clears it" },
+                    "codex_thread_id": codex_thread_param(),
                     "done": { "type": "integer", "minimum": 0, "description": "Items finished, with total: drawn as a ring" },
                     "total": { "type": "integer", "minimum": 1, "description": "Items in all" },
                 }),
@@ -825,6 +827,15 @@ fn val<T: Serialize>(v: T) -> Value {
     serde_json::to_value(v).unwrap_or_default()
 }
 
+fn codex_thread_param() -> Value {
+    json!({"type": "string", "description": "Codex only: your exact CODEX_THREAD_ID from the shell environment, not a T3 ID. Never guess."})
+}
+
+fn codex_source(args: &Args) -> Result<Option<String>> {
+    let thread = args.opt_str("codex_thread_id")?;
+    Ok(thread.filter(|id| !id.trim().is_empty()).map(|id| format!("codex:{id}")))
+}
+
 fn ask(hub: &dyn Hub, a: &Args) -> Result<Value> {
     use super::ask::{Answer, Ask};
     let choices = a
@@ -850,6 +861,12 @@ fn ask(hub: &dyn Hub, a: &Args) -> Result<Value> {
     q.ring = config.status.attention;
     let session = hub.session();
     q.from = session.as_ref().and_then(|s| s.name.clone());
+    if session.is_none() && let Some(source) = codex_source(a)? {
+        q.from = hub.call(Request::GetSessions).ok()
+            .and_then(|value| serde_json::from_value::<Vec<masterhub_core::ipc::SessionInfo>>(value).ok())
+            .and_then(|sessions| sessions.into_iter().find(|item| item.source == source))
+            .map(|item| item.name);
+    }
     // The session waits for the user: flash the Base and its key, as for Claude's own questions.
     // Only when its hooks report it: they set it back when the call ends however it ends, and a
     // report here would stop the service following the session file of one they do not report.
@@ -884,7 +901,8 @@ fn report(hub: &dyn Hub, s: &super::Session, status: masterhub_core::ipc::Status
 }
 
 fn set_status(hub: &dyn Hub, a: &Args) -> Result<Value> {
-    let s = hub.session().ok_or_else(|| anyhow!("set_status works only in a Claude Code session, and none started this MCP server"))?;
+    let source = hub.session().map(|session| session.source).or(codex_source(a)?)
+        .ok_or_else(|| anyhow!("set_status needs a Claude Code session or a hooked Codex session with codex_thread_id"))?;
     let note = match a.opt_str("text")? {
         None => None,
         Some(text) => {
@@ -910,11 +928,11 @@ fn set_status(hub: &dyn Hub, a: &Args) -> Result<Value> {
     let sessions: Vec<masterhub_core::ipc::SessionInfo> =
         serde_json::from_value(hub.call(Request::GetSessions)?).context("reading the open sessions")?;
     ensure!(
-        sessions.iter().any(|x| x.source == s.source),
+        sessions.iter().any(|x| x.source == source),
         "the hub does not know this session yet; try again in a few seconds"
     );
     let shown = note.is_some();
-    hub.call(Request::SetNote { source: s.source, note })?;
+    hub.call(Request::SetNote { source, note })?;
     Ok(json!(if shown { "shown until your turn ends" } else { "cleared" }))
 }
 

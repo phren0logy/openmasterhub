@@ -30,6 +30,34 @@ The agent starts `masterhubd mcp` itself and talks to it over stdin and stdout. 
 claude mcp add --scope user openmasterhub -- masterhubd mcp
 ```
 
+**Codex**, including local Codex sessions in T3 Code: register `masterhubd mcp` as
+`openmasterhub` in your client's MCP settings. For the standalone CLI:
+
+```sh
+codex mcp add openmasterhub -- masterhubd mcp
+```
+
+To show Codex sessions on the existing `claude_session` keys and dial, add a command
+group like this to each of `SessionStart`, `UserPromptSubmit`, `PreToolUse`,
+`PermissionRequest`, `PostToolUse`, `Stop`, `Interrupt` and `SessionEnd` in the
+`hooks` object in `~/.codex/hooks.json`. Append to existing arrays rather than replacing them.
+
+```json
+{
+  "SessionStart": [
+    { "hooks": [{ "type": "command", "command": "masterhubd codex-hook", "timeout": 2 }] }
+  ]
+}
+```
+
+Use the full executable path if needed. Review and trust the commands in Codex
+(`/hooks`) before starting a fresh session. See [Codex hooks](https://developers.openai.com/codex/hooks/).
+The service must also support Codex sessions. The hooks send status, working directory,
+transcript path and short activity summaries (which can include shell command text) to
+the local service, not prompts or transcript contents. They never approve a tool.
+The display uses the project directory, not the T3 title. Pressing a key can focus the
+host window but does not select a particular T3 tab.
+
 **Claude Desktop** (Settings › Developer › Edit Config, `claude_desktop_config.json`) and other
 clients with an `mcpServers` file:
 
@@ -103,14 +131,19 @@ parent processes and `~/.claude/sessions/`):
   to the attention colour, as for Claude's own questions. This needs the hooks in
   [Claude Code](CLAUDE_CODE.md#set-up), which set it back however the call ends. The dial
   shows the session's name above the question, which can be up to 300 characters.
-- When two sessions ask at once, the first question stays until it is answered, then the
-  second takes its place.
+- Questions appear in the order the service receives them.
+  Each question reserves the whole top row and blanks unused keys so a queued question
+  cannot show answers beside the current ones. Releasing the claim in the app cancels
+  the question.
 - `set_status` needs the service to list the session, which it does within seconds of the
   session starting. The line is cleared when the agent's turn ends (reported by the hooks, or
   seen in the session file), so it never shows something stale.
 
-Outside Claude Code, `ask` still works (without the session name and the flashing) and
-`set_status` returns an error.
+In Codex, pass the shell's `CODEX_THREAD_ID` as `codex_thread_id` to `set_status` and
+optionally to `ask` for the session name. This is not the T3 thread ID. The hooks
+handle the attention light for `mcp__openmasterhub__ask` and permission requests,
+and clear progress on stop or interrupt. Without a known session, `ask` still works
+without a name and `set_status` returns an error.
 
 ## Safety
 

@@ -19,6 +19,7 @@ use serde::Deserialize;
 struct HookInput {
     session_id: String,
     hook_event_name: String,
+    source: Option<String>,
     tool_name: Option<String>,
     notification_type: Option<String>,
     /// Set for events from a subagent.
@@ -139,27 +140,44 @@ fn summarize(tool: &str, input: Option<&serde_json::Value>) -> String {
     if s.chars().count() > 48 { s.chars().take(47).collect::<String>() + "…" } else { s }
 }
 
-pub fn hook() {
+pub fn hook(codex: bool) {
     let mut text = String::new();
     if std::io::stdin().read_to_string(&mut text).is_err() {
         return;
     }
-    let Ok(input) = serde_json::from_str::<HookInput>(&text) else { return };
-    let Some(Report { status, background }) = report_for(&input) else { return };
-    let request = Request::SetStatus {
-        source: format!("claude:{}", input.session_id),
-        status,
-        pid: claude_pid(),
-        background,
-        detail: detail_for(&input),
-    };
-    // The service may not be running; that's fine.
+    let Some(request) = hook_request(&text, codex) else { return };
     let _ = call_once(request);
 }
 
-/// The Claude Code process: the first ancestor that is not a shell.
+fn hook_request(text: &str, codex: bool) -> Option<Request> {
+    let mut input: HookInput = serde_json::from_str(text).ok()?;
+    if input.session_id.trim().is_empty() {
+        return None;
+    }
+    let provider = if codex { "codex" } else { "claude" };
+    if codex {
+        match input.hook_event_name.as_str() {
+            "Interrupt" => input.hook_event_name = "Stop".into(),
+            "SessionStart" if input.source.as_deref() == Some("compact") => return None,
+            "PreToolUse" if matches!(input.tool_name.as_deref(), Some("mcp__openmasterhub__ask" | "request_user_input")) => {
+                input.tool_name = Some("AskUserQuestion".into());
+            }
+            _ => {}
+        }
+    }
+    let Report { status, background } = report_for(&input)?;
+    Some(Request::SetStatus {
+        source: format!("{provider}:{}", input.session_id),
+        status,
+        pid: agent_pid(),
+        background,
+        detail: detail_for(&input),
+    })
+}
+
+/// The agent process: the first ancestor that is not a shell.
 #[cfg(target_os = "linux")]
-fn claude_pid() -> Option<u32> {
+fn agent_pid() -> Option<u32> {
     const SHELLS: [&str; 6] = ["sh", "bash", "dash", "zsh", "fish", "ksh"];
     let mut pid = std::os::unix::process::parent_id();
     for _ in 0..8 {
@@ -175,10 +193,10 @@ fn claude_pid() -> Option<u32> {
     None
 }
 
-/// The Claude Code process: the first ancestor that is not a shell (hooks run through Git Bash,
+/// The agent process: the first ancestor that is not a shell (hooks run through Git Bash,
 /// `cmd` or PowerShell).
 #[cfg(windows)]
-fn claude_pid() -> Option<u32> {
+fn agent_pid() -> Option<u32> {
     const SHELLS: [&str; 8] = ["sh", "bash", "dash", "zsh", "fish", "cmd", "powershell", "pwsh"];
     let procs = process_table();
     let mut pid = procs.get(&std::process::id())?.0;
@@ -220,7 +238,7 @@ pub fn process_table() -> std::collections::HashMap<u32, (u32, String)> {
 }
 
 #[cfg(target_os = "macos")]
-fn claude_pid() -> Option<u32> {
+fn agent_pid() -> Option<u32> {
     const SHELLS: [&str; 6] = ["sh", "bash", "dash", "zsh", "fish", "ksh"];
     let mut pid = std::os::unix::process::parent_id();
     for _ in 0..8 {
@@ -234,7 +252,7 @@ fn claude_pid() -> Option<u32> {
 }
 
 #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-fn claude_pid() -> Option<u32> {
+fn agent_pid() -> Option<u32> {
     None
 }
 
@@ -405,6 +423,29 @@ fn open_link(link: &str) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn codex_hook_lifecycle() {
+        use Status::{Attention, Ready, Working};
+        for (event, tool, expected) in [
+            ("SessionStart", "", Some(Ready)),
+            ("UserPromptSubmit", "", Some(Working)),
+            ("PreToolUse", "Bash", Some(Working)),
+            ("PermissionRequest", "Bash", Some(Attention)),
+            ("PreToolUse", "mcp__openmasterhub__ask", Some(Attention)),
+            ("PostToolUse", "mcp__openmasterhub__ask", Some(Working)),
+            ("Interrupt", "", Some(Ready)),
+            ("Stop", "", Some(Ready)),
+            ("SessionEnd", "", None),
+        ] {
+            let input = serde_json::json!({"session_id":"one","hook_event_name":event,"tool_name":tool});
+            let Some(Request::SetStatus { source, status, .. }) = hook_request(&input.to_string(), true) else { panic!("{event}") };
+            assert_eq!(source, "codex:one");
+            assert_eq!(status, expected);
+        }
+        assert!(hook_request(r#"{"hook_event_name":"Stop"}"#, true).is_none());
+        assert!(hook_request(r#"{"session_id":"one","hook_event_name":"Interrupt"}"#, false).is_none());
+    }
+
     #[test]
     fn details_say_what_the_main_agent_does() {
         let ev = |json: &str| detail_for(&serde_json::from_str::<HookInput>(json).unwrap()).and_then(|d| d.doing);

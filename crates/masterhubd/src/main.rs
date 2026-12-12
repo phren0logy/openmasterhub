@@ -50,6 +50,7 @@ fn usage() -> String {
     format!(
         "usage: masterhubd [--config PATH] [--check] [--list]
        masterhubd claude-hook   (Claude Code hook, see docs/CLAUDE_CODE.md)
+       masterhubd codex-hook    (Codex hook, see docs/MCP.md)
        masterhubd ctl setup NAME|next|prev|pick
        masterhubd ctl profile NAME|next|prev|pick
        masterhubd ctl pin [toggle|release]
@@ -66,8 +67,8 @@ Logging: RUST_LOG=debug masterhubd"
 }
 
 fn main() -> Result<()> {
-    if std::env::args().nth(1).as_deref() == Some("claude-hook") {
-        claude::hook();
+    if let Some(command @ ("claude-hook" | "codex-hook")) = std::env::args().nth(1).as_deref() {
+        claude::hook(command == "codex-hook");
         return Ok(());
     }
     if std::env::args().nth(1).as_deref() == Some("ctl") {
