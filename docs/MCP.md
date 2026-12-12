@@ -55,8 +55,44 @@ Use the full executable path if needed. Review and trust the commands in Codex
 The service must also support Codex sessions. The hooks send status, working directory,
 transcript path and short activity summaries (which can include shell command text) to
 the local service, not prompts or transcript contents. They never approve a tool.
-The display uses the project directory, not the T3 title. Pressing a key can focus the
-host window but does not select a particular T3 tab.
+Without T3 discovery the display uses the project directory. Pressing a key can
+focus the host window but does not select a particular T3 tab.
+
+**T3 Code on Linux:** start the service with `masterhubd --t3` (not the MCP command).
+Keep the OpenMasterHUB stdio MCP server enabled in T3. The service finds this user's
+`masterhubd mcp` processes in `/proc` and reads their `T3CODE_THREAD_ID`. It uses
+`t3 thread show <id> --messages 0 --json` to fetch metadata, not chat messages.
+The service needs `t3`, `timeout`, `curl` and `xdg-open` on PATH and the T3 desktop URL handler.
+
+Use the existing `claude_session` widget and matching `session` key action. Each
+connected thread shows its title and opens via `t3code://threads/<environment>/<thread>`.
+Hooks provide immediate activity when available; otherwise status is polled, so changes
+can take several seconds. A pending user request takes priority over background work
+with the default urgent sort. Disconnecting removes the T3 entry; independent hook
+sessions remain available. Removing `--t3` disables discovery and the attention inbox.
+
+**T3 attention inbox**. When a question reaches the front, the hub opens the
+linked T3 thread for context. The dial shows the question and the top row mirrors
+up to five choices, numbered left to right in T3 order. Press a key to answer,
+turn the dial to reopen the thread or press the dial to leave it for T3 and move
+on. A direct OpenMasterHUB `ask` takes priority and opens its thread automatically
+for long questions or labels. Short direct questions stay on the hub until you
+turn the dial. The next queued question waits for the dial.
+
+Native answers require one live, single-select question. The service rechecks
+the request and options before submitting the original value to that request ID.
+Approvals, free text, multi-select and bundled questions stay in T3. An **Open T3**
+key only navigates. Workflow questions need a linked environment and thread.
+The service checks `t3 workflow questions --json` every 15 seconds and rechecks
+the question before signaling its run and wait name. Questions requiring a
+reason or more than five options open for desktop input.
+
+For native questions, the service uses T3's local protocol v2. It reads a bounded
+thread snapshot, which can include conversation text, from the loopback server in
+`$T3CODE_HOME/userdata/server-runtime.json` (default base `~/.t3`). It obtains
+one-minute T3 sessions with orchestration read access, adding operate access only
+for a physical selection. Tokens stay in memory. A missing or incompatible API
+leaves the question for T3. No keystrokes or chat messages are sent.
 
 **Claude Desktop** (Settings › Developer › Edit Config, `claude_desktop_config.json`) and other
 clients with an `mcpServers` file:
@@ -139,7 +175,8 @@ parent processes and `~/.claude/sessions/`):
   session starting. The line is cleared when the agent's turn ends (reported by the hooks, or
   seen in the session file), so it never shows something stale.
 
-In Codex, pass the shell's `CODEX_THREAD_ID` as `codex_thread_id` to `set_status` and
+T3 connections with discovered threads are matched automatically. Otherwise in Codex,
+pass the shell's `CODEX_THREAD_ID` as `codex_thread_id` to `set_status` and
 optionally to `ask` for the session name. This is not the T3 thread ID. The hooks
 handle the attention light for `mcp__openmasterhub__ask` and permission requests,
 and clear progress on stop or interrupt. Without a known session, `ask` still works

@@ -40,6 +40,8 @@ mod power;
 pub enum Msg {
     #[cfg(target_os = "linux")]
     DisplaySleep(Option<std::sync::mpsc::SyncSender<()>>),
+    #[cfg(target_os = "linux")]
+    T3Threads(Vec<crate::t3::Thread>),
     /// `needs_replug`: it ignored the switch to software mode (firmware quirk).
     Connected { info: ModuleInfo, firmware: Option<String>, commands: Sender<DeviceCmd>, needs_replug: bool },
     Disconnected { serial: String },
@@ -156,6 +158,7 @@ struct Anim {
 
 /// A tool that reports its status, such as a Claude Code session (`claude:<session id>`).
 struct Reporter {
+    thread: Option<crate::t3::Thread>,
     status: Status,
     pid: Option<u32>,
     /// When it first reported, in `Controller::reports`.
@@ -213,6 +216,7 @@ pub struct Controller {
     events: Arc<Broadcaster>,
     /// Tool status per source, with the process that reported it.
     statuses: HashMap<String, Reporter>,
+    t3_threads: Vec<crate::t3::Thread>,
     /// The Claude desktop app's sessions, for those it runs over SSH.
     desktop: crate::claude::desktop::DesktopSessions,
     /// Counts status reports, to order sessions that started at the same time.
@@ -330,6 +334,7 @@ impl Controller {
             snapshot,
             events,
             statuses: HashMap::new(),
+            t3_threads: Vec::new(),
             desktop: Default::default(),
             reports: 0,
             session_offset: 0,
@@ -491,6 +496,14 @@ impl Controller {
                 let until = Instant::now() + Duration::from_secs(u64::from(secs.clamp(1, 300)));
                 self.preview = Some(Preview { shown: i, back: back.0, reason: back.1, until });
             }
+            #[cfg(target_os = "linux")]
+            Msg::T3Threads(threads) => {
+                self.t3_threads = threads;
+                self.sync_threads();
+                self.update_status();
+                self.refresh_sessions();
+                self.publish_sessions();
+            }
             Msg::SetStatus { source, status, pid, background, detail } => {
                 log::debug!("status {source}: {status:?}{}", if background { " (background)" } else { "" });
                 match status {
@@ -499,6 +512,9 @@ impl Controller {
                         let old = self.statuses.remove(&source);
                         let status = reported_status(old.as_ref().map(|r| r.status), status, background);
                         let mut r = old.unwrap_or_else(|| Reporter::new(status, pid, None, &mut self.reports));
+                        if status == Status::Attention && self.config.status.sort == SessionSort::Urgent {
+                            self.session_offset = 0;
+                        }
                         r.set(status, &mut self.reports);
                         if let Some(d) = detail {
                             r.detail = d;
@@ -515,6 +531,7 @@ impl Controller {
                         self.statuses.remove(&source);
                     }
                 }
+                self.sync_threads();
                 self.update_status();
                 self.refresh_sessions();
                 self.publish_sessions();
@@ -1545,13 +1562,13 @@ impl Controller {
     /// Show the most urgent status of all sources on the Base, and flash while any source
     /// needs attention (the Base and session keys flash together).
     fn update_status(&mut self) {
-        let attention = self.statuses.values().any(|r| r.status == Status::Attention);
+        let attention = self.statuses.values().any(|r| r.effective_status() == Status::Attention);
         // A finished session you have checked needs nothing from you.
         if attention != self.blink_due.is_some() {
             self.blink_on = true;
             self.blink_due = attention.then(|| Instant::now() + BLINK);
         }
-        let top = if self.config.status.enabled { self.statuses.values().filter(|r| !r.checked()).map(|r| r.status).max() } else { None };
+        let top = if self.config.status.enabled { self.statuses.values().filter(|r| !r.checked()).map(|r| r.effective_status()).max() } else { None };
         if top == self.shown_status {
             return;
         }
@@ -1657,6 +1674,7 @@ impl Controller {
             }
         }
         changed |= self.follow_remote_sessions();
+        changed |= self.sync_threads();
         // Sessions of the desktop app count as checked once it has shown them.
         let views = self.desktop.views();
         for (source, r) in &mut self.statuses {
@@ -1677,6 +1695,60 @@ impl Controller {
         self.publish_sessions();
     }
 
+    fn sync_threads(&mut self) -> bool {
+        let mut changed = false;
+        for (source, reporter) in &mut self.statuses {
+            if source.starts_with("t3:") {
+                continue;
+            }
+            let thread = self.t3_threads.iter().find(|thread| {
+                reporter.detail.t3_thread_id.as_ref() == Some(&thread.id)
+                    || (source.starts_with("claude:") && reporter.pid == Some(thread.parent))
+            });
+            if reporter.thread.as_ref() != thread {
+                if thread.is_some_and(|item| item.status == Status::Attention) && self.config.status.sort == SessionSort::Urgent {
+                    self.session_offset = 0;
+                }
+                reporter.thread = thread.cloned();
+                changed = true;
+            }
+        }
+        let before = self.statuses.len();
+        self.statuses.retain(|source, _| source.strip_prefix("t3:").is_none_or(|id| self.t3_threads.iter().any(|thread| thread.id == id)));
+        changed |= self.statuses.len() != before;
+        for thread in &self.t3_threads {
+            let source = format!("t3:{}", thread.id);
+            let hooked = self.statuses.iter().find_map(|(key, reporter)| {
+                (!key.starts_with("t3:") && reporter.thread.as_ref() == Some(thread)).then(|| key.clone())
+            });
+            if let Some(key) = hooked {
+                if let Some(standalone) = self.statuses.remove(&source) {
+                    if let Some(reporter) = self.statuses.get_mut(&key)
+                        && reporter.status != Status::Ready && reporter.note.is_none()
+                    {
+                        reporter.note = standalone.note;
+                    }
+                    changed = true;
+                }
+                continue;
+            }
+            let reporter = self.statuses.entry(source).or_insert_with(|| Reporter::new(thread.status, None, None, &mut self.reports));
+            if reporter.thread.as_ref() != Some(thread) {
+                if thread.status == Status::Attention && self.config.status.sort == SessionSort::Urgent {
+                    self.session_offset = 0;
+                }
+                if reporter.thread.as_ref().is_some_and(|old| old.run != thread.run) {
+                    reporter.note = None;
+                }
+                reporter.set(thread.status, &mut self.reports);
+                reporter.thread = Some(thread.clone());
+                reporter.detail.doing = Some(thread.provider.clone());
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Tell clients about the open sessions when anything about them changed.
     fn publish_sessions(&mut self) {
         let list: Vec<masterhub_core::ipc::SessionInfo> = self
@@ -1685,13 +1757,15 @@ impl Controller {
             .enumerate()
             .filter_map(|(slot, r)| {
                 let source = self.statuses.iter().find(|(_, x)| std::ptr::eq(*x, r)).map(|(s, _)| s.clone())?;
+                let mut detail = r.detail.clone();
+                detail.t3_thread_id = r.thread.as_ref().map(|thread| thread.id.clone());
                 Some(masterhub_core::ipc::SessionInfo {
                     slot: slot as u8,
                     source,
-                    name: r.file.as_ref().and_then(SessionFile::title).unwrap_or_else(|| "Claude".to_owned()),
-                    status: r.status,
+                    name: r.name(),
+                    status: r.effective_status(),
                     since: r.changed_at,
-                    detail: r.detail.clone(),
+                    detail,
                     note: r.note.clone(),
                 })
             })
@@ -1736,7 +1810,7 @@ impl Controller {
     fn sessions(&self) -> Vec<&Reporter> {
         let mut v: Vec<&Reporter> =
             self.statuses.iter()
-                .filter(|(source, _)| source.starts_with("claude:") || source.starts_with("codex:"))
+                .filter(|(source, reporter)| source.starts_with("claude:") || source.starts_with("codex:") || reporter.thread.is_some())
                 .map(|(_, reporter)| reporter)
                 .collect();
         sort_sessions(&mut v, self.config.status.sort);
@@ -1758,16 +1832,16 @@ impl Controller {
         let offset = page_start(self.session_offset, sessions.len(), slots);
         let r = *sessions.get(offset + usize::from(slot))?;
         let c = &self.config.status;
-        let (color, frame) = match r.status {
+        let (color, frame) = match r.effective_status() {
             Status::Attention => (c.attention, u32::from(!self.blink_on)),
             Status::Ready => (c.ready, 0),
             Status::Working => (c.working, self.ticks),
         };
-        let name = r.file.as_ref().and_then(SessionFile::title).unwrap_or_else(|| "Claude".to_owned());
+        let name = r.name();
         // Arrows on the first and last key when sessions are scrolled off; in the attention
         // colour when one of those waits for you.
         let arrow = |off: &[&Reporter]| {
-            let urgent = off.iter().any(|r| r.status == Status::Attention);
+            let urgent = off.iter().any(|r| r.effective_status() == Status::Attention);
             (!off.is_empty()).then_some(if urgent { c.attention.0 } else { Rgb::new(0xff, 0xff, 0xff) })
         };
         let above = if slot == 0 { arrow(&sessions[..offset]) } else { None };
@@ -1776,7 +1850,7 @@ impl Controller {
         // The dial shows what it is doing: the agent's own words, else its current tool.
         let doing = r.note.as_ref().map(|n| n.text.clone()).or_else(|| r.detail.doing.clone());
         let progress = r.note.as_ref().and_then(masterhub_core::ipc::SessionNote::fraction);
-        Some(LiveData::Session { name, status: r.status, color: color.0, frame, checked: r.checked(), above, below, doing, progress })
+        Some(LiveData::Session { name, status: r.effective_status(), color: color.0, frame, checked: r.checked(), above, below, doing, progress })
     }
 
     /// Redraw session keys after a status change or a flash, if any are on screen.
@@ -1824,7 +1898,13 @@ impl Controller {
         let Some(r) = sessions.get(offset + usize::from(slot)).copied() else { return };
         let (pid, file) = (r.pid, r.file.clone());
         let source = self.statuses.iter().find(|(_, x)| std::ptr::eq(*x, r)).map(|(s, _)| s.clone());
-        std::thread::spawn(move || crate::claude::bring_up(pid, file.as_ref()));
+        let link = r.thread.as_ref().map(|thread| thread.link.clone());
+        std::thread::spawn(move || {
+            if let Some(link) = link && crate::claude::open_link(&link).is_ok() {
+                return;
+            }
+            crate::claude::bring_up(pid, file.as_ref());
+        });
         if let Some(r) = source.and_then(|s| self.statuses.get_mut(&s)) {
             r.pressed = now_ms();
             self.update_status();
@@ -2571,9 +2651,16 @@ fn back_target(current: usize, previous: Option<usize>, app: usize, profiles: us
 }
 
 impl Reporter {
+    fn name(&self) -> String {
+        self.thread.as_ref().map(|thread| thread.title.clone())
+            .or_else(|| self.file.as_ref().and_then(SessionFile::title))
+            .unwrap_or_else(|| "Claude".to_owned())
+    }
+
     /// A new source; `seq` is `Controller::reports`.
     fn new(status: Status, pid: Option<u32>, file: Option<SessionFile>, seq: &mut u64) -> Self {
         let r = Self {
+            thread: None,
             status,
             pid,
             first: *seq,
@@ -2610,10 +2697,18 @@ impl Reporter {
         true
     }
 
+    fn effective_status(&self) -> Status {
+        if self.thread.as_ref().is_some_and(|thread| thread.status == Status::Attention) {
+            Status::Attention
+        } else {
+            self.status
+        }
+    }
+
     /// Ready, and you have looked at it since its turn ended: in the desktop app, or by
     /// bringing it up from its key.
     fn checked(&self) -> bool {
-        if self.status != Status::Ready {
+        if self.effective_status() != Status::Ready {
             return false;
         }
         let ended = self.view.and_then(|v| v.turn_ended).unwrap_or(self.changed_at);
@@ -2623,7 +2718,7 @@ impl Reporter {
     /// Group in the `urgent` order: waiting for you, finished and not checked yet, working,
     /// finished and checked.
     fn urgency(&self) -> u8 {
-        match self.status {
+        match self.effective_status() {
             Status::Attention => 0,
             Status::Ready if !self.checked() => 1,
             Status::Working => 2,
@@ -2963,6 +3058,49 @@ press = { page = "One" }
         assert_eq!((r.changed, seq), (0, 7));
         assert!(r.set(Status::Ready, &mut seq));
         assert_eq!((r.status, r.changed, seq), (Status::Ready, 7, 8));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn t3_tracks_identity_across_renames_hooks_and_disconnects() {
+        let mut controller = controller("[[profile]]\nname = \"A\"\n");
+        let mut thread = crate::t3::Thread {
+            id: "one".into(), title: "First".into(), link: "t3code://threads/env/one".into(),
+            status: Status::Working, requests: vec![], parent: 42, provider: "codex".into(), run: Some("first".into()),
+        };
+        let mut other = thread.clone();
+        other.id = "two".into();
+        other.title = "Second".into();
+        controller.handle(Msg::T3Threads(vec![thread.clone(), other.clone()]));
+        controller.handle(Msg::SetNote {
+            source: "t3:one".into(), note: Some(masterhub_core::ipc::SessionNote { text: "Building".into(), ..Default::default() }),
+        });
+        controller.session_offset = 1;
+        thread.status = Status::Attention;
+        thread.title = "Renamed".into();
+        controller.handle(Msg::T3Threads(vec![thread.clone(), other.clone()]));
+        assert_eq!(controller.session_offset, 0);
+        assert_eq!(controller.sessions()[0].name(), "Renamed");
+        assert!(controller.sessions()[0].note.is_some());
+        controller.handle(Msg::SetNote {
+            source: "t3:two".into(), note: Some(masterhub_core::ipc::SessionNote { text: "Testing".into(), ..Default::default() }),
+        });
+        other.run = Some("second".into());
+        controller.handle(Msg::T3Threads(vec![thread, other]));
+        assert!(controller.statuses["t3:two"].note.is_none());
+        controller.handle(Msg::SetStatus {
+            source: "codex:abc".into(), status: Some(Status::Working), pid: Some(42), background: false,
+            detail: Some(masterhub_core::ipc::SessionDetail { t3_thread_id: Some("one".into()), ..Default::default() }),
+        });
+        assert_eq!(controller.sessions().len(), 2);
+        assert_eq!(controller.sessions()[0].effective_status(), Status::Attention);
+        assert_eq!(controller.statuses["codex:abc"].name(), "Renamed");
+        assert!(controller.statuses["codex:abc"].note.is_some());
+        assert!(controller.statuses["t3:two"].note.is_none());
+        controller.handle(Msg::T3Threads(vec![]));
+        assert_eq!(controller.sessions().len(), 1);
+        assert_eq!(controller.sessions()[0].name(), "Codex");
+        assert_eq!(controller.sessions()[0].effective_status(), Status::Working);
     }
 
     #[test]

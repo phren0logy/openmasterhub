@@ -319,7 +319,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "ask",
         title: "Ask the user on the keys",
-        description: "Show a question on the dial and 1 to 5 choices on the top row of keys, in front of everything, and wait until the user presses one. Use it whenever you need the user to pick from a short fixed set of options. Keep labels short (about 10 characters, a key is 72 px). If your client shows forms, the same question appears there too and the first answer wins, so the user can answer from wherever they are. It waits as long as it takes, with no timeout of its own. Returns the chosen label, or says the user chose to answer in the chat instead (the dial, or declining the form): then ask in the chat. The keys go back to the profile as soon as it returns or the call is cancelled.",
+        description: "Show a question on the dial and 1 to 5 choices on the top row of keys, in front of everything, and wait until the user presses one. Use it whenever you need the user to pick from a short fixed set of options. Keep labels short (about 10 characters, a key is 72 px). If your client shows forms, the same question appears there too and the first answer wins, so the user can answer from wherever they are. It waits as long as it takes, with no timeout of its own. Returns the chosen label, or says the user chose to answer in the chat instead (press the dial or decline the form). Long T3 questions open their thread automatically. Turn the dial to open it again while keeping the keys active. The keys go back to the profile as soon as it returns or the call is cancelled.",
         kind: Kind::Live,
         params: || {
             (
@@ -342,7 +342,7 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "set_status",
         title: "Say what you are doing, on the dial",
-        description: "Show one short line about what you are doing now on the user's hub, next to your Claude Code or Codex session's status (a dial with a `claude_session` widget shows it). Call it at milestones of a long task, not for every step. Keep it under about 30 characters. It is cleared when your turn ends; pass text null to clear it mid-turn. Codex needs the OpenMasterHUB hooks and your codex_thread_id.",
+        description: "Show one short line about what you are doing now on the user's hub, next to your T3, Claude Code or Codex session's status (a dial with a `claude_session` widget shows it). Call it at milestones of a long task, not for every step. Keep it under about 30 characters. It is cleared when your turn ends; pass text null to clear it mid-turn. T3 discovery selects your thread automatically. Other Codex sessions need the OpenMasterHUB hooks and your codex_thread_id.",
         kind: Kind::Live,
         params: || {
             (
@@ -860,6 +860,10 @@ fn ask(hub: &dyn Hub, a: &Args) -> Result<Value> {
     let mut q = Ask::new(a.str("question")?, choices, config.font)?;
     q.ring = config.status.attention;
     let session = hub.session();
+    #[cfg(target_os = "linux")]
+    if let Some(id) = session.as_ref().and_then(|item| item.t3_id.as_deref()) {
+        q.link = crate::t3::lookup(id, 0).map(|thread| thread.link);
+    }
     q.from = session.as_ref().and_then(|s| s.name.clone());
     if session.is_none() && let Some(source) = codex_source(a)? {
         q.from = hub.call(Request::GetSessions).ok()
@@ -870,7 +874,7 @@ fn ask(hub: &dyn Hub, a: &Args) -> Result<Value> {
     // The session waits for the user: flash the Base and its key, as for Claude's own questions.
     // Only when its hooks report it: they set it back when the call ends however it ends, and a
     // report here would stop the service following the session file of one they do not report.
-    let session = session.filter(|s| hooked(hub, &s.source));
+    let session = session.filter(|s| s.source.starts_with("claude:") && hooked(hub, &s.source));
     if let Some(s) = &session {
         report(hub, s, masterhub_core::ipc::Status::Attention, "Asks you");
     }
@@ -896,13 +900,15 @@ fn hooked(hub: &dyn Hub, source: &str) -> bool {
 
 /// Report the session's status as its hooks would; the service may not be running.
 fn report(hub: &dyn Hub, s: &super::Session, status: masterhub_core::ipc::Status, doing: &str) {
-    let detail = masterhub_core::ipc::SessionDetail { doing: Some(doing.into()), transcript: None, cwd: s.cwd.clone() };
+    let detail = masterhub_core::ipc::SessionDetail {
+        doing: Some(doing.into()), transcript: None, cwd: s.cwd.clone(), t3_thread_id: std::env::var("T3CODE_THREAD_ID").ok(),
+    };
     let _ = hub.call(Request::SetStatus { source: s.source.clone(), status: Some(status), pid: Some(s.pid), background: false, detail: Some(detail) });
 }
 
 fn set_status(hub: &dyn Hub, a: &Args) -> Result<Value> {
     let source = hub.session().map(|session| session.source).or(codex_source(a)?)
-        .ok_or_else(|| anyhow!("set_status needs a Claude Code session or a hooked Codex session with codex_thread_id"))?;
+        .ok_or_else(|| anyhow!("set_status needs a T3 thread, a Claude Code session or a hooked Codex session with codex_thread_id"))?;
     let note = match a.opt_str("text")? {
         None => None,
         Some(text) => {

@@ -29,6 +29,8 @@ pub const MAX_QUESTION: usize = 300;
 
 /// One question for [`super::Hub::ask`].
 pub struct Ask {
+    pub link: Option<String>,
+    pub inbox: bool,
     pub question: String,
     /// Label and key colour, top row from the left.
     pub choices: Vec<(String, Color)>,
@@ -62,7 +64,7 @@ impl Ask {
                 Ok((label, color.unwrap_or_else(|| Color::parse(PALETTE[i]).expect("palette colour"))))
             })
             .collect::<Result<_>>()?;
-        Ok(Self { question, choices, font, from: None, ring: Color::parse("#ff4000").expect("colour") })
+        Ok(Self { link: None, inbox: false, question, choices, font, from: None, ring: Color::parse("#ff4000").expect("colour") })
     }
 }
 
@@ -92,7 +94,7 @@ pub fn run(ask: &Ask, poll: &dyn Fn() -> Option<Answer>, waiting: &dyn Fn()) -> 
         name: QUESTION_NAME.into(),
         controls: question_controls(),
         apps: Vec::new(),
-        priority: priority(),
+        priority: if ask.inbox { PRIORITY - 1 } else { priority() },
         program: Some(QUESTION_PROGRAM.into()),
     })?;
     let claim = r["claim"].as_u64().ok_or_else(|| anyhow!("the service gave no claim id"))?;
@@ -130,6 +132,7 @@ fn wait(conn: &mut Conn<'_>, ask: &Ask, claim: u64, poll: &dyn Fn() -> Option<An
     let renderer = Renderer::new(ask.font.as_deref());
     let mut tick = Instant::now() + TICK;
     let mut drawn = false;
+    let mut opened = None;
     loop {
         if let Some(answer) = poll() {
             return Ok(answer);
@@ -144,14 +147,31 @@ fn wait(conn: &mut Conn<'_>, ask: &Ask, claim: u64, poll: &dyn Fn() -> Option<An
             Err(RecvTimeoutError::Disconnected) => bail!("lost the masterhubd service"),
         };
         match msg {
-            ServerMsg::Event(Event::Claim(c)) if c.claim == claim && !drawn => {
-                draw(conn, ask, &renderer, &c)?;
-                drawn = true;
+            ServerMsg::Event(Event::Claim(c)) if c.claim == claim => {
+                if !drawn {
+                    draw(conn, ask, &renderer, &c)?;
+                    drawn = true;
+                }
+                if opened.is_none() && c.owns.dial && let Some(link) = ask.link.as_deref()
+                    && (ask.inbox || ask.question.chars().count() > 40 || ask.question.contains('\n')
+                        || ask.choices.iter().any(|(label, _)| label.chars().count() > 10))
+                {
+                    opened = Some(Instant::now());
+                    let _ = crate::claude::open_link(link);
+                }
             }
             ServerMsg::Event(Event::Claims(list)) if drawn && !list.iter().any(|entry| entry.claim == claim) => {
                 return Ok(Answer::Cancelled);
             }
-            ServerMsg::Event(Event::Input(i)) if i.claim == Some(claim) && i.event == "down" => match i.control.as_str() {
+            ServerMsg::Event(Event::Input(i)) if i.claim == Some(claim) && i.control == "dial" && matches!(i.event.as_str(), "cw" | "ccw") => {
+                if let Some(link) = ask.link.as_deref()
+                    && opened.is_none_or(|when| when.elapsed() > Duration::from_secs(2))
+                {
+                    opened = Some(Instant::now());
+                    let _ = crate::claude::open_link(link);
+                }
+            }
+            ServerMsg::Event(Event::Input(i)) if drawn && i.claim == Some(claim) && i.event == "down" => match i.control.as_str() {
                 "key" => {
                     if let Some((label, _)) = ask.choices.get(i.index as usize) {
                         return Ok(Answer::Chose(label.clone()));

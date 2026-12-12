@@ -112,7 +112,7 @@ fn detail_for(input: &HookInput) -> Option<SessionDetail> {
         },
         _ => return None,
     };
-    Some(SessionDetail { doing, transcript: input.transcript_path.clone(), cwd: input.cwd.clone() })
+    Some(SessionDetail { doing, transcript: input.transcript_path.clone(), cwd: input.cwd.clone(), ..Default::default() })
 }
 
 /// "Edit render.rs", "Bash cargo test", "Grep fn main": the tool and a short target.
@@ -145,7 +145,10 @@ pub fn hook(codex: bool) {
     if std::io::stdin().read_to_string(&mut text).is_err() {
         return;
     }
-    let Some(request) = hook_request(&text, codex) else { return };
+    let Some(mut request) = hook_request(&text, codex) else { return };
+    if let Request::SetStatus { detail: Some(detail), .. } = &mut request {
+        detail.t3_thread_id = std::env::var("T3CODE_THREAD_ID").ok();
+    }
     let _ = call_once(request);
 }
 
@@ -406,14 +409,14 @@ pub fn bring_up(pid: Option<u32>, file: Option<&SessionFile>) {
 }
 
 #[cfg(not(windows))]
-fn open_link(link: &str) -> anyhow::Result<()> {
+pub fn open_link(link: &str) -> anyhow::Result<()> {
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    std::process::Command::new(opener).arg(link).spawn()?;
+    std::process::Command::new(opener).arg(link).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).spawn()?;
     Ok(())
 }
 
 #[cfg(windows)]
-fn open_link(link: &str) -> anyhow::Result<()> {
+pub fn open_link(link: &str) -> anyhow::Result<()> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     // `link` is validated by `desktop_link`, so it holds nothing `cmd` would interpret.

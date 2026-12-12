@@ -491,6 +491,8 @@ pub enum Event {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SessionDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub t3_thread_id: Option<String>,
     /// e.g. "Edit render.rs", "Bash cargo test", "Thinking"; none while waiting for a prompt.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doing: Option<String>,

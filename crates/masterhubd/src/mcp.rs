@@ -5,7 +5,7 @@
 //! process holds no state and never opens a module. It refuses to start, and refuses each tool
 //! call, unless the config has `[app] mcp = true` (Settings › AI agents in the app).
 
-mod ask;
+pub(crate) mod ask;
 mod tools;
 
 pub(crate) use ask::claim_priority;
@@ -46,6 +46,7 @@ pub trait Hub {
 /// The agent's own Claude Code session, as the service knows it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Session {
+    pub t3_id: Option<String>,
     /// `claude:<session id>`, as the hooks report it.
     pub source: String,
     pub pid: u32,
@@ -151,8 +152,22 @@ impl Hub for Service {
     }
 
     fn session(&self) -> Option<Session> {
+        if let Ok(id) = std::env::var("T3CODE_THREAD_ID")
+            && let Ok(value) = self.call(Request::GetSessions)
+            && let Ok(sessions) = serde_json::from_value::<Vec<masterhub_core::ipc::SessionInfo>>(value)
+            && let Some(session) = sessions.into_iter().find(|item| item.detail.t3_thread_id.as_ref() == Some(&id))
+        {
+            return Some(Session {
+                t3_id: Some(id),
+                source: session.source,
+                pid: crate::claude::own_session().map_or(std::process::id(), |(pid, _)| pid),
+                name: Some(session.name),
+                cwd: session.detail.cwd,
+            });
+        }
         let (pid, f) = crate::claude::own_session()?;
         Some(Session {
+            t3_id: None,
             source: format!("claude:{}", f.session_id.as_deref()?),
             pid,
             name: f.title(),
@@ -517,7 +532,7 @@ pub(crate) mod tests {
     }
 
     fn me() -> Session {
-        Session { source: "claude:s1".into(), pid: 42, name: Some("openmasterhub".into()), cwd: Some("/src".into()) }
+        Session { t3_id: None, source: "claude:s1".into(), pid: 42, name: Some("openmasterhub".into()), cwd: Some("/src".into()) }
     }
 
     /// The service lists the session, found from its session file only.

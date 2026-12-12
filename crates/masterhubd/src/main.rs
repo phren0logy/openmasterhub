@@ -20,6 +20,7 @@ mod setups;
 mod state;
 mod stats;
 mod surface;
+mod t3;
 mod worker;
 
 use std::collections::HashMap;
@@ -61,6 +62,7 @@ fn usage() -> String {
   --check        validate the config and exit
   --list         list connected modules and exit
   --no-modules   open no modules (try the app or `mcp` against a test config)
+  --t3           show T3 sessions and answer selection questions (Linux)
 
 Logging: RUST_LOG=debug masterhubd"
     )
@@ -86,6 +88,8 @@ fn main() -> Result<()> {
 
     let mut config_path = None;
     let (mut check, mut list, mut no_modules) = (false, false, false);
+    #[cfg(target_os = "linux")]
+    let mut t3_enabled = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -93,6 +97,8 @@ fn main() -> Result<()> {
             "--check" => check = true,
             "--list" => list = true,
             "--no-modules" => no_modules = true,
+            #[cfg(target_os = "linux")]
+            "--t3" => t3_enabled = true,
             "-h" | "--help" => {
                 println!("{}", usage());
                 return Ok(());
@@ -152,6 +158,10 @@ fn main() -> Result<()> {
     let snapshot = Arc::new(Mutex::new(Snapshot::default()));
     let events = Arc::new(ipc::Broadcaster::default());
     ipc::serve(ctl_tx.clone(), snapshot.clone(), events.clone())?;
+    #[cfg(target_os = "linux")]
+    if t3_enabled {
+        t3::spawn(ctl_tx.clone(), &config).context("starting T3 thread discovery")?;
+    }
 
     let actions = actions::spawn();
     obs::spawn(ctl_tx.clone());
