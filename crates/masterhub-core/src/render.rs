@@ -22,6 +22,8 @@ pub const DIAL_SIZE: u32 = 240;
 /// Live data for a widget, produced by the service.
 #[derive(Debug, Clone, PartialEq)]
 pub enum LiveData {
+    Radar { project: String, counts: [usize; 4], colors: [Color; 4], ring: Color },
+    Tile { title: String, detail: String, accent: Color, selected: bool },
     /// A 0..=1 value drawn as a ring, e.g. CPU load.
     Gauge { fraction: f32, text: String, caption: String },
     /// Plain text, e.g. a clock.
@@ -138,6 +140,29 @@ impl Renderer {
                 self.text(&mut img, text, s * 0.47, s * 0.26, s * 0.62, fg);
                 let caption = face.label.as_deref().unwrap_or(caption);
                 self.text(&mut img, caption, s * 0.70, s * 0.12, s * 0.5, dim(fg));
+            }
+            Some(LiveData::Radar { project, counts, colors, ring }) => {
+                img = RgbImage::from_pixel(size, size, Rgb([0, 0, 0]));
+                draw_circle(&mut img, *ring);
+                self.text(&mut img, &project.to_uppercase(), s * 0.21, s * 0.075, s * 0.54, dim(fg));
+                for (index, label) in ["Working", "Waiting", "Done", "Blocked"].iter().enumerate() {
+                    let text = format!("{:>2} {label:<7}", counts[index]);
+                    let y = s * (0.35 + index as f32 * 0.135);
+                    self.text(&mut img, &text, y, s * 0.115, s * 0.62, colors[index]);
+                }
+            }
+            Some(LiveData::Tile { title, detail, accent, selected }) => {
+                let back = mix(bg, *accent, if *selected { 0.42 } else { 0.13 });
+                img = RgbImage::from_pixel(size, size, Rgb([back.r, back.g, back.b]));
+                for x in 0..size {
+                    for y in 0..if *selected { 5 } else { 2 } {
+                        if y < size {
+                            img.put_pixel(x, y, Rgb([accent.r, accent.g, accent.b]));
+                        }
+                    }
+                }
+                self.two_lines(&mut img, title, s * 0.42, s * 0.2, s * 0.92, fg);
+                self.text(&mut img, detail, s * 0.81, s * 0.16, s * 0.92, *accent);
             }
             Some(LiveData::Text { text, caption }) => {
                 let caption = face.label.as_deref().or(caption.as_deref());

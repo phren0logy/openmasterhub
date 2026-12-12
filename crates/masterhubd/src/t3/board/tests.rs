@@ -1,0 +1,291 @@
+use super::*;
+use serde_json::json;
+
+fn thread(id: &str, status: &str) -> Value {
+    json!({"id":id,"title":format!("Title {id}"),"projectId":"p","status":status,"latestRunId":"1","providerInstanceId":"codex","updatedAt":"2026-01-01T00:00:00Z"})
+}
+fn snapshot(rows: Vec<Value>) -> Value {
+    json!({"schemaVersion":2,"projects":[{"id":"p","title":"Alpha"},{"id":"q","title":"Beta"}],"threads":rows})
+}
+fn load(board: &mut Board, rows: Vec<Value>) {
+    board.update(Feed::parse(&snapshot(rows), "env", 0), None);
+    assert!(board.online);
+}
+fn key(board: &mut Board, index: u8) -> Action {
+    board.input("key", index, "down", None)
+}
+fn dial(board: &mut Board, event: &str) -> Action {
+    board.input("dial", 0, event, None)
+}
+fn open(id: &str) -> Action {
+    Action::Open { link: format!("t3code://threads/env/{id}"), id: id.into() }
+}
+fn pr(state: &str) -> Value {
+    json!({"host":"github.com","repository":"team/example","number":7,"snapshot":{"state":"open","checksState":state,"syncedAt":"2026-01-01T01:00:00Z"}})
+}
+
+#[test]
+fn filters_hidden_or_invalid_threads_and_escapes_links() {
+    let mut hidden = thread("hidden", "failed");
+    hidden["archivedAt"] = json!("today");
+    let mut snoozed = thread("later", "running");
+    snoozed["snoozedUntil"] = json!("2030-01-01T00:00:00Z");
+    let data = snapshot(vec![thread("bad/id", "running"), thread("task:%3A", "completed"), hidden, snoozed]);
+    assert!(Feed::parse(&data, "invalid?url", 0).is_none());
+    assert!(Feed::parse(&json!({}), "env", 0).is_none());
+    let feed = Feed::parse(&data, "env", 0).unwrap();
+    assert_eq!(feed.entries.len(), 1);
+    assert_eq!(feed.entries[0].link, "t3code://threads/env/task%3A%253A");
+}
+
+#[test]
+fn smart_return_prioritizes_pending_then_failure_then_completion() {
+    let mut board = Board::default();
+    let mut waiting = thread("request", "waiting");
+    waiting["pendingRuntimeRequest"] = json!({"id":"1"});
+    load(&mut board, vec![thread("job", "running")]);
+    load(&mut board, vec![thread("job", "completed"), thread("error", "failed"), waiting.clone()]);
+    assert_eq!(key(&mut board, 10), open("request"));
+    board.acknowledge("request", None);
+    assert_eq!(key(&mut board, 10), open("error"));
+    board.acknowledge("error", None);
+    assert_eq!(key(&mut board, 10), open("job"));
+    waiting["pendingRuntimeRequest"]["id"] = json!("2");
+    load(&mut board, vec![waiting]);
+    assert_eq!(key(&mut board, 10), open("request"));
+    load(&mut board, vec![thread("request", "running")]);
+    assert_eq!(key(&mut board, 10), Action::Ignore);
+}
+
+#[test]
+fn away_survives_restart_without_storing_titles_or_links() {
+    let dir = std::env::temp_dir().join(format!("omh-radar-{}", std::process::id()));
+    let file = dir.join("history.json");
+    let path = Some(file.as_path());
+    let mut board = Board::default();
+    load(&mut board, vec![thread("secret-title", "running")]);
+    board.input("key", 11, "down", path);
+    let saved = std::fs::read_to_string(&file).unwrap();
+    assert!(!saved.contains("secret-title") && !saved.contains("t3code"));
+    let mut restored = Board::new(path);
+    assert!(restored.history.away);
+    load(&mut restored, vec![thread("secret-title", "completed")]);
+    restored.input("key", 11, "down", path);
+    assert_eq!(restored.mode, Mode::CatchUp);
+    assert_eq!(key(&mut restored, 5), open("secret-title"));
+    restored.acknowledge("secret-title", path);
+    let mut again = Board::new(path);
+    load(&mut again, vec![thread("secret-title", "completed")]);
+    assert_eq!(key(&mut again, 10), Action::Ignore);
+    std::fs::write(&file, b"{").unwrap();
+    assert_eq!(History::load(path), History::default());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn project_filter_wraps_and_thread_identity_survives_reordering() {
+    let mut board = Board::default();
+    let mut other = thread("two", "running");
+    other["projectId"] = json!("q");
+    load(&mut board, vec![thread("one", "running"), other.clone()]);
+    board.input("roller", 0, "toward", None);
+    assert_eq!(board.project.as_deref(), Some("q"));
+    board.input("roller", 1, "away", None);
+    assert_eq!(dial(&mut board, "down"), open("two"));
+    board.input("roller", 0, "away", None);
+    assert!(board.project.is_none());
+    dial(&mut board, "cw");
+    load(&mut board, vec![thread("urgent", "failed"), other, thread("one", "running")]);
+    assert_eq!(dial(&mut board, "down"), open("one"));
+    dial(&mut board, "cw");
+    assert_eq!(dial(&mut board, "down"), open("urgent"));
+    board.input("roller", 0, "away", None);
+    load(&mut board, vec![]);
+    assert!(board.project.is_none());
+    assert_eq!(key(&mut board, 5), Action::Ignore);
+}
+
+#[test]
+fn pages_map_to_five_visible_keys_and_ignore_blanks() {
+    let mut board = Board::default();
+    load(&mut board, (0..12).map(|index| thread(&format!("job{index}"), "running")).collect());
+    key(&mut board, 13);
+    assert_eq!(key(&mut board, 6), open("job11"));
+    assert_eq!(key(&mut board, 7), Action::Ignore);
+    key(&mut board, 14);
+    assert_eq!(key(&mut board, 9), open("job4"));
+    dial(&mut board, "ccw");
+    assert_eq!(dial(&mut board, "down"), open("job11"));
+    assert_eq!(board.input("key", 5, "up", None), Action::Ignore);
+}
+
+#[test]
+fn tree_drills_down_and_recovers_when_a_parent_disappears() {
+    let mut board = Board::default();
+    let root = thread("root", "running");
+    let mut child = thread("child", "waiting");
+    child["lineage"] = json!({"relationshipToParent":"subagent","parentThreadId":"root"});
+    let mut leaf = thread("leaf", "completed");
+    leaf["lineage"] = json!({"relationshipToParent":"subagent","parentThreadId":"child"});
+    load(&mut board, vec![root, child.clone(), leaf.clone()]);
+    key(&mut board, 4);
+    assert_eq!(board.rows.len(), 1);
+    key(&mut board, 5);
+    assert_eq!(dial(&mut board, "down"), open("root"));
+    key(&mut board, 5);
+    assert_eq!(key(&mut board, 5), open("leaf"));
+    key(&mut board, 12);
+    assert_eq!(board.path, ["root"]);
+    load(&mut board, vec![child, leaf]);
+    assert!(board.path.is_empty());
+    assert_eq!(board.rows.len(), 1);
+}
+
+#[test]
+fn pr_check_review_and_merge_dimensions_are_independent() {
+    for (checks, review, merge, draft, expected) in [
+        ("passing", "approved", "mergeable", false, State::Approved),
+        ("passing", "changes-requested", "mergeable", false, State::Changes),
+        ("passing", "approved", "conflicting", false, State::Conflict),
+        ("passing", "approved", "mergeable", true, State::Idle),
+        ("pending", "none", "unknown", false, State::Running),
+        ("failing", "approved", "mergeable", false, State::Failed),
+    ] {
+        let (state, _, _) = pr_state(&json!({"checksState":checks,"reviewDecision":review,"mergeability":merge,"isDraft":draft}));
+        assert_eq!(state, expected);
+    }
+    assert_ne!(pr_state(&json!({"checksState":"passing"})).1, "Ready*");
+}
+
+#[test]
+fn duplicate_pr_uses_latest_snapshot_and_drops_resolved_events() {
+    let mut board = Board::default();
+    let mut old = thread("old", "running");
+    old["pullRequests"] = json!([pr("failing")]);
+    let mut new = thread("new", "running");
+    new["pullRequests"] = json!([pr("passing")]);
+    new["pullRequests"][0]["snapshot"]["syncedAt"] = json!("2026-01-02T00:00:00Z");
+    load(&mut board, vec![old.clone()]);
+    key(&mut board, 2);
+    load(&mut board, vec![old.clone(), new.clone()]);
+    assert_eq!(board.rows.len(), 1);
+    assert_eq!(board.feed.entries[board.rows[0]].state, State::Passed);
+    assert!(matches!(key(&mut board,10),Action::Open{link,..} if link.ends_with("/new")));
+    new["pullRequests"][0]["snapshot"]["state"] = json!("merged");
+    load(&mut board, vec![new, old]);
+    assert!(board.rows.is_empty());
+    assert_eq!(key(&mut board, 10), Action::Ignore);
+}
+
+#[test]
+fn empty_and_offline_snapshots_preserve_pending_work_without_panics() {
+    let mut board = Board::default();
+    board.update(None, None);
+    for index in 0..15 {
+        key(&mut board, index);
+    }
+    for event in ["cw", "ccw", "down", "up"] {
+        dial(&mut board, event);
+    }
+    load(&mut board, vec![thread("job", "failed")]);
+    board.update(None, None);
+    assert_eq!(key(&mut board, 10), open("job"));
+    assert!(matches!(board.display(TARGET_DIAL),Some(LiveData::Card{caption,..}) if caption=="T3 offline"));
+}
+
+#[test]
+fn radar_separates_input_from_blocked_work_and_excludes_settled_jobs() {
+    let mut board = Board::default();
+    let mut waiting = thread("decision", "running");
+    waiting["hasActionableProposedPlan"] = true.into();
+    let mut blocked = thread("parent", "waiting");
+    blocked["blockedOnThreadWait"] = true.into();
+    let mut settled = thread("old", "completed");
+    settled["settledAt"] = "2026-01-01T00:00:00Z".into();
+    load(
+        &mut board,
+        vec![waiting, blocked, settled, thread("job", "running"), thread("end", "completed"), thread("broken", "failed")],
+    );
+    assert!(matches!(board.display(TARGET_DIAL), Some(LiveData::Radar { counts: [1, 1, 1, 2], .. })));
+    assert_eq!(board.rows.len(), 5);
+}
+
+#[test]
+fn away_starts_a_new_window_and_skips_resolved_items() {
+    let mut board = Board::default();
+    let before = thread("before", "failed");
+    load(&mut board, vec![before.clone()]);
+    assert_eq!(key(&mut board, 10), open("before"));
+    key(&mut board, 11);
+    load(&mut board, vec![before.clone(), thread("during", "failed")]);
+    load(&mut board, vec![before, thread("during", "running"), thread("finished", "completed")]);
+    key(&mut board, 11);
+    assert_eq!(board.rows.len(), 1);
+    assert_eq!(key(&mut board, 10), open("finished"));
+    load(&mut board, vec![]);
+    assert!(board.rows.is_empty());
+    load(&mut board, vec![thread("later", "completed")]);
+    assert_eq!(key(&mut board, 10), open("later"));
+}
+
+#[test]
+fn newest_event_and_most_urgent_event_can_differ() {
+    let mut board = Board::default();
+    load(&mut board, vec![]);
+    let mut newer = thread("fresh", "completed");
+    newer["updatedAt"] = "2026-01-02T00:00:00Z".into();
+    load(&mut board, vec![thread("urgent", "failed"), newer]);
+    key(&mut board, 3);
+    assert_eq!(key(&mut board, 5), open("fresh"));
+    assert_eq!(key(&mut board, 10), open("urgent"));
+}
+
+#[test]
+fn stale_delegates_and_forks_do_not_expand_the_tree() {
+    let mut board = Board::default();
+    let mut old = thread("old", "completed");
+    old["settledAt"] = "2026-01-01T00:01:00Z".into();
+    old["lineage"] = json!({"parentThreadId":"root","relationshipToParent":"subagent"});
+    let mut recent = old.clone();
+    recent["id"] = "recent".into();
+    recent["updatedAt"] = "2026-01-03T11:00:00Z".into();
+    let mut fork = thread("fork", "running");
+    fork["lineage"] = json!({"parentThreadId":"root","relationshipToParent":"fork"});
+    let data = snapshot(vec![thread("root", "running"), old, recent, fork]);
+    board.update(Feed::parse(&data, "env", timestamp(&json!("2026-01-03T12:00:00Z"))), None);
+    assert_eq!(board.rows.len(), 2);
+    key(&mut board, 4);
+    key(&mut board, 5);
+    assert_eq!(board.rows.len(), 1);
+    assert_eq!(key(&mut board, 5), open("recent"));
+}
+
+#[test]
+fn randomized_navigation_stays_in_bounds_across_feed_changes() {
+    let mut board = Board::default();
+    let mut seed = 19_u64;
+    for tick in 0..2000 {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let index = (seed >> 32) as u8;
+        if tick % 17 == 0 {
+            load(&mut board, (0..index % 22).map(|id| thread(&format!("agent{id}"), "running")).collect());
+        }
+        match index % 4 {
+            0 => {
+                key(&mut board, (seed % 15) as u8);
+            }
+            1 => {
+                dial(&mut board, if seed & 1 == 0 { "cw" } else { "ccw" });
+            }
+            2 => {
+                board.input("roller", (seed % 2) as u8, "toward", None);
+            }
+            _ => {
+                dial(&mut board, "down");
+            }
+        }
+        assert_eq!(board.tiles.len(), 15);
+        assert!(board.rows.is_empty() || board.cursor() < board.rows.len());
+        assert!(board.rows.iter().all(|index| *index < board.feed.entries.len()));
+    }
+}

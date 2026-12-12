@@ -41,6 +41,8 @@ pub enum Msg {
     #[cfg(target_os = "linux")]
     DisplaySleep(Option<std::sync::mpsc::SyncSender<()>>),
     #[cfg(target_os = "linux")]
+    T3Board(Option<crate::t3::board::Feed>),
+    #[cfg(target_os = "linux")]
     T3Threads(Vec<crate::t3::Thread>),
     /// `needs_replug`: it ignored the switch to software mode (firmware quirk).
     Connected { info: ModuleInfo, firmware: Option<String>, commands: Sender<DeviceCmd>, needs_replug: bool },
@@ -217,6 +219,8 @@ pub struct Controller {
     /// Tool status per source, with the process that reported it.
     statuses: HashMap<String, Reporter>,
     t3_threads: Vec<crate::t3::Thread>,
+    #[cfg(target_os = "linux")]
+    board: Option<crate::t3::board::Board>,
     /// The Claude desktop app's sessions, for those it runs over SSH.
     desktop: crate::claude::desktop::DesktopSessions,
     /// Counts status reports, to order sessions that started at the same time.
@@ -335,6 +339,8 @@ impl Controller {
             events,
             statuses: HashMap::new(),
             t3_threads: Vec::new(),
+            #[cfg(target_os = "linux")]
+            board: None,
             desktop: Default::default(),
             reports: 0,
             session_offset: 0,
@@ -495,6 +501,15 @@ impl Controller {
                 self.switch_profile(i);
                 let until = Instant::now() + Duration::from_secs(u64::from(secs.clamp(1, 300)));
                 self.preview = Some(Preview { shown: i, back: back.0, reason: back.1, until });
+            }
+            #[cfg(target_os = "linux")]
+            Msg::T3Board(feed) => {
+                let path = self.state_path.as_ref().map(|path| path.with_file_name("t3-history.json"));
+                let board = self.board.get_or_insert_with(|| crate::t3::board::Board::new(path.as_deref()));
+                board.update(feed, path.as_deref());
+                if self.board_active() {
+                    self.refresh_all();
+                }
             }
             #[cfg(target_os = "linux")]
             Msg::T3Threads(threads) => {
@@ -2100,6 +2115,18 @@ impl Controller {
                 return;
             }
         }
+        #[cfg(target_os = "linux")]
+        if self.board_active() && self.lane(serial).is_none()
+            && let Some(data) = self.board.as_ref().and_then(|board| board.display(ctl))
+        {
+            self.anims.remove(&(serial.to_owned(), target));
+            let face = Face { background: Color::parse("#101423"), ..Default::default() };
+            match self.renderer.render(&face, size, None, Some(data), self.turn_for(serial)) {
+                Ok(jpeg) => self.show(serial, target, Arc::new(jpeg), false),
+                Err(error) => log::error!("rendering T3 board: {error:#}"),
+            }
+            return;
+        }
         let face = self.face_for(serial, target).unwrap_or_default();
         let fit = face.fit.unwrap_or_default();
         let picture = face.image.as_ref().and_then(|p| self.picture(p, size, fit));
@@ -2343,6 +2370,13 @@ impl Controller {
             if claim.is_some() || self.paused {
                 continue;
             }
+            #[cfg(target_os = "linux")]
+            if self.board_active() && self.lane(serial).is_none() && self.picker.is_none()
+                && matches!(control, "key" | "dial" | "roller")
+            {
+                self.board_input(control, index, event);
+                continue;
+            }
             if control == "dial" && self.dial_input(serial, event) {
                 continue;
             }
@@ -2354,6 +2388,32 @@ impl Controller {
                 self.run_action(action, value, coalesce);
             }
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn board_active(&self) -> bool {
+        self.board.is_some() && self.folders.is_empty() && self.page_ref().is_some_and(|page| page.name == crate::t3::board::PAGE)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn board_input(&mut self, control: &str, index: u8, event: &str) {
+        use crate::t3::board::Action as BoardAction;
+        let path = self.state_path.as_ref().map(|path| path.with_file_name("t3-history.json"));
+        let Some(board) = self.board.as_mut() else { return };
+        match board.input(control, index, event, path.as_deref()) {
+            BoardAction::Back => {
+                self.navigate(&Action::Page("prev".into()));
+                return;
+            }
+            BoardAction::Open { link, id } => {
+                if crate::claude::open_link(&link).is_ok() {
+                    board.acknowledge(&id, path.as_deref());
+                }
+            }
+            BoardAction::Ignore => return,
+            BoardAction::Refresh => {}
+        }
+        self.refresh_all();
     }
 
     /// The picker and `long_press` on the dial; whether they took the event.
@@ -3182,6 +3242,67 @@ press = { page = "One" }
         let (actions, _) = std::sync::mpsc::channel();
         let path = PathBuf::from("/nonexistent/openmasterhub/config.toml");
         Controller::new(config, toml.into(), path, actions, Arc::default(), Arc::default(), None)
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn t3_board_routes_real_input_edges_and_restores_claimed_displays() {
+        use crate::t3::board::Feed;
+        let mut hub = controller(r#"
+[[profile]]
+name = "Desk"
+[[profile.page]]
+name = "Main"
+[[profile.page.key]]
+index = 14
+press = { page = "next" }
+[[profile.page]]
+name = "T3"
+[profile.dial]
+label = "Media"
+cw = { volume = "+2" }
+"#);
+        for (serial, kind) in [("keys", ModuleKind::Keypad), ("dial", ModuleKind::Dial), ("rollers", ModuleKind::Roller)] {
+            let info = ModuleInfo { kind, serial: serial.into(), path: String::new(), usb_bus: None, usb_ports: None };
+            let (commands, _) = std::sync::mpsc::channel();
+            hub.handle(Msg::Connected { info, firmware: None, commands, needs_replug: false });
+        }
+        let press = |hub: &mut Controller, index| {
+            hub.input("keys", InputReport::Keys(std::array::from_fn(|key| key == index)));
+            hub.input("keys", InputReport::Keys([false; KEY_COUNT]));
+        };
+        let data = serde_json::json!({"schemaVersion":2,"projects":[{"id":"p","title":"Sample"}],
+            "threads":[{"id":"first","title":"Test","projectId":"p","status":"running"}]});
+        let media = hub.modules["dial"].shown[&TARGET_DIAL].clone();
+        hub.handle(Msg::T3Board(Feed::parse(&data,"env",0)));
+        assert!(!hub.board_active());
+        assert_eq!(media, hub.modules["dial"].shown[&TARGET_DIAL]);
+        press(&mut hub, 14);
+        assert!(hub.board_active());
+        let radar = hub.modules["dial"].shown[&TARGET_DIAL].clone();
+        assert_ne!(radar, media);
+        assert_eq!(hub.modules["keys"].shown.len(), 15);
+        for jpeg in hub.modules["keys"].shown.values() {
+            assert_eq!(image::load_from_memory(jpeg).unwrap().width(), KEY_SIZE);
+        }
+        hub.input("rollers", InputReport::Rollers { left: Some(Roll::Away), right: None });
+        assert_ne!(radar, hub.modules["dial"].shown[&TARGET_DIAL]);
+        let filtered = hub.modules["dial"].shown[&TARGET_DIAL].clone();
+        hub.input("dial", InputReport::DialTurn(Rotation::Clockwise));
+        let selected = hub.modules["dial"].shown[&TARGET_DIAL].clone();
+        assert_ne!(filtered, selected);
+        hub.handle(Msg::Claim { claim: 17, name: "Test question".into(),
+            controls: Controls { keys: vec![2], dial: true, ..Default::default() },
+            apps: vec![], priority: 100, pid: None, program: None });
+        assert_ne!(selected, hub.modules["dial"].shown[&TARGET_DIAL]);
+        press(&mut hub, 2);
+        hub.handle(Msg::Release { claim: 17 });
+        assert_eq!(selected, hub.modules["dial"].shown[&TARGET_DIAL]);
+        press(&mut hub, 2);
+        assert_ne!(selected, hub.modules["dial"].shown[&TARGET_DIAL]);
+        press(&mut hub, 0);
+        assert!(!hub.board_active());
+        assert_eq!(media, hub.modules["dial"].shown[&TARGET_DIAL]);
     }
 
     fn live(c: &Controller) -> (String, Option<Reason>) {

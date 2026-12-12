@@ -94,6 +94,52 @@ one-minute T3 sessions with orchestration read access, adding operate access onl
 for a physical selection. Tokens stay in memory. A missing or incompatible API
 leaves the question for T3. No keystrokes or chat messages are sent.
 
+### T3 board
+
+On Linux, start `masterhubd --t3` with a profile page named exactly `T3`.
+Place it after the page you want Back to return to. Add a key with
+`press = { page = "T3" }` on that preceding page. Restart the service after
+adding the page for the first time. The board temporarily replaces that
+page's keys, dial and rollers. Live claims and module-specific layouts take
+precedence. Other pages keep their ordinary bindings.
+
+| Key row | From left to right |
+| --- | --- |
+| Top | Back, Radar, PRs, Catch up, Tree |
+| Middle | Five entries in the current view. Press one to open its T3 thread. |
+| Bottom | Return, Away / I'm back, All / Up, Prev, Next |
+
+Radar counts working, waiting for input, finished and blocked threads.
+Failures count as blocked. Turn the **left roller** to choose a project or
+all projects. The **right roller** and **dial** browse entries. The dial shows
+the highlighted entry. Press it to open the thread. From the summary, a
+press highlights the first entry. Prev and Next move five at a time.
+
+**Return** opens the highest priority unread event in the selected project.
+Questions come first, followed by failures, requested changes, conflicts,
+blocked work and successful outcomes. **Catch up** lists the latest unread
+change per thread or PR, newest first. Opening an entry from the board
+acknowledges it locally. **Away** starts a fresh catch-up period and clears
+earlier unread flags. **I'm back** shows changes across all projects.
+Resolved requests, closed PRs and settled threads leave the queue.
+
+**PRs** shows open PRs linked to unsettled threads. The dial shows cached
+checks, review and mergeability in that order. A question mark means unknown.
+Ready* means the cached checks passed, review was approved and T3 reported a
+clean merge on a non-draft PR. The board never merges or changes a PR.
+
+**Tree** groups delegated work under its parents. Press a group to see its
+children, then press the dial on the group summary to open the parent.
+Use Up to climb one level. Recent settled children are visible for 24 hours
+under active parents. Forks are independent.
+
+The board polls T3's local protocol v2 shell snapshot every 12 seconds using
+short-lived read access. It shows the last view during outages. Changes that
+begin and end between polls may be missed. The snapshot can include message
+previews. Only hashed identifiers and state fingerprints, timestamps and flags
+are saved in `$XDG_STATE_HOME/openmasterhub/t3-history.json` (default base
+`~/.local/state`). No separate GitHub credentials are required.
+
 **Claude Desktop** (Settings › Developer › Edit Config, `claude_desktop_config.json`) and other
 clients with an `mcpServers` file:
 

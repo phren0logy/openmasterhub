@@ -16,6 +16,8 @@ pub struct Thread {
 mod inbox;
 #[cfg(target_os = "linux")]
 mod native;
+#[cfg(target_os = "linux")]
+pub(crate) mod board;
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -130,6 +132,9 @@ mod linux {
     }
 
     pub fn spawn(sender: Sender<Msg>, config: &masterhub_core::config::Config) -> std::io::Result<()> {
+        if config.profiles.iter().any(|profile| profile.pages.iter().any(|page| page.name == super::board::PAGE)) {
+            super::board::spawn(sender.clone())?;
+        }
         let inbox = super::inbox::spawn(config)?;
         std::thread::Builder::new().name("t3".into()).spawn(move || {
             let mut cache = BTreeMap::<String, (Instant, Thread)>::new();

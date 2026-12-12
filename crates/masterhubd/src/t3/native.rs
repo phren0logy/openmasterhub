@@ -7,16 +7,20 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 use tungstenite::{Message, client::IntoClientRequest};
 
-fn server() -> Option<SocketAddr> {
+pub(super) fn userdata() -> Option<std::path::PathBuf> {
     let base = std::env::var_os("T3CODE_HOME")
         .map(std::path::PathBuf::from)
         .or_else(|| Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".t3")))?;
-    let state: Value = serde_json::from_slice(&std::fs::read(base.join("userdata/server-runtime.json")).ok()?).ok()?;
+    Some(base.join("userdata"))
+}
+
+pub(super) fn server() -> Option<SocketAddr> {
+    let state: Value = serde_json::from_slice(&std::fs::read(userdata()?.join("server-runtime.json")).ok()?).ok()?;
     let addr: SocketAddr = state["origin"].as_str()?.strip_prefix("http://")?.parse().ok()?;
     addr.ip().is_loopback().then_some(addr)
 }
 
-fn token(operate: bool) -> Option<String> {
+pub(super) fn token(operate: bool) -> Option<String> {
     let mut command = Command::new("timeout");
     command.args([
         "-k",
@@ -44,7 +48,11 @@ fn token(operate: bool) -> Option<String> {
 
 fn snapshot(thread: &Thread, addr: SocketAddr, token: &str) -> Option<Value> {
     let id = thread.link.rsplit('/').next()?;
-    let url = format!("http://{addr}/api/orchestration/threads/{id}/bounded?deferWork=1&deferTurns=1&pruneOffWindowMessages=1");
+    fetch(addr, token, &format!("threads/{id}/bounded?deferWork=1&deferTurns=1&pruneOffWindowMessages=1"))
+}
+
+pub(super) fn fetch(addr: SocketAddr, token: &str, path: &str) -> Option<Value> {
+    let url = format!("http://{addr}/api/orchestration/{path}");
     let mut child = Command::new("curl")
         .args([
             "-q",
