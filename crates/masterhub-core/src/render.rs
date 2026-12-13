@@ -148,11 +148,11 @@ impl Renderer {
                 for (index, label) in ["Working", "Waiting", "Done", "Blocked"].iter().enumerate() {
                     let text = format!("{:>2} {label:<7}", counts[index]);
                     let y = s * (0.35 + index as f32 * 0.135);
-                    self.text(&mut img, &text, y, s * 0.115, s * 0.62, colors[index]);
+                    self.text(&mut img, &text, y, s * 0.115, s * 0.62, readable(colors[index], Color::default()));
                 }
             }
             Some(LiveData::Tile { title, detail, accent, selected }) => {
-                let back = mix(bg, *accent, if *selected { 0.42 } else { 0.13 });
+                let back = mix(bg, *accent, if *selected { 0.28 } else { 0.13 });
                 img = RgbImage::from_pixel(size, size, Rgb([back.r, back.g, back.b]));
                 for x in 0..size {
                     for y in 0..if *selected { 5 } else { 2 } {
@@ -162,7 +162,7 @@ impl Renderer {
                     }
                 }
                 self.two_lines(&mut img, title, s * 0.42, s * 0.2, s * 0.92, fg);
-                self.text(&mut img, detail, s * 0.81, s * 0.16, s * 0.92, *accent);
+                self.text(&mut img, detail, s * 0.81, s * 0.16, s * 0.92, readable(*accent, back));
             }
             Some(LiveData::Text { text, caption }) => {
                 let caption = face.label.as_deref().or(caption.as_deref());
@@ -264,7 +264,22 @@ impl Renderer {
                 draw_circle(&mut img, *ring);
                 let white = Color::new(255, 255, 255);
                 self.text(&mut img, &caption.to_uppercase(), s * 0.22, s * 0.065, s * 0.5, dim(white));
-                self.block(&mut img, text, s * 0.53, &[0.13, 0.11, 0.095, 0.08], 4, s * 0.68, white);
+                if self.font.is_some() {
+                    for scale in [0.13, 0.11, 0.095, 0.08] {
+                        let px = s * scale;
+                        let step = px * 1.12;
+                        let width = s * 0.68;
+                        let (lines, truncated) = wrap(text, 4, |_, line| self.measure(line, px) <= width);
+                        if truncated && scale > 0.08 {
+                            continue;
+                        }
+                        let top = s * 0.53 - step * (lines.len() as f32 - 1.0) / 2.0;
+                        for (i, line) in lines.iter().enumerate() {
+                            self.text(&mut img, line, top + step * i as f32, px, width, white);
+                        }
+                        break;
+                    }
+                }
             }
             None => {
                 let over = face.label_over_image == Some(true) && face.label.is_some();
@@ -456,6 +471,11 @@ impl Renderer {
             }
             px -= 1.0;
         }
+        let shortened;
+        let text = if !is_round(img) && !self.fits(img, text, center_y, px, max_width) {
+            shortened = wrap(text, 1, |_, line| self.fits(img, line, center_y, px, max_width)).0;
+            shortened.first().map_or("", String::as_str)
+        } else { text };
         for outline in self.glyphs(text, center_y, px, img.width() as f32) {
             let b = outline.px_bounds();
             outline.draw(|gx, gy, cov| {
@@ -693,6 +713,20 @@ fn draw_arrow(img: &mut RgbImage, up: bool, c: Color) {
     }
 }
 
+// Board accents also label small text. Lift dark theme colours only as far as needed.
+fn readable(color: Color, background: Color) -> Color {
+    let luminance = |c: Color| {
+        let linear = |v: u8| {
+            let x = v as f32 / 255.0;
+            if x <= 0.04045 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) }
+        };
+        linear(c.r) * 0.2126 + linear(c.g) * 0.7152 + linear(c.b) * 0.0722
+    };
+    let min = (luminance(background) + 0.05) * 4.5;
+    let white = Color::new(255, 255, 255);
+    (0..20).map(|i| mix(color, white, i as f32 / 20.0)).find(|c| luminance(*c) + 0.05 >= min).unwrap_or(white)
+}
+
 fn mix(a: Color, b: Color, t: f32) -> Color {
     let m = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t) as u8;
     Color::new(m(a.r, b.r), m(a.g, b.g), m(a.b, b.b))
@@ -852,6 +886,25 @@ mod tests {
         assert_eq!(play[(55, 36)], fg);
         assert_eq!(play[(0, 0)], bg);
         assert!(key("⏯ Music").pixels().all(|p| *p == bg));
+    }
+
+    #[test]
+    fn board_contrast_and_long_captions_keep_margins() {
+        let dark = Color::new(10, 10, 10);
+        assert!(readable(dark, Color::default()).r >= 117);
+        let bright = Color::new(150, 200, 235);
+        assert_eq!(readable(bright, dark), bright);
+        let renderer = Renderer::new(None);
+        if renderer.font.is_none() {
+            return;
+        }
+        let tile = LiveData::Tile {
+            title: "長い label ".repeat(10), detail: "W".repeat(120), accent: dark, selected: true,
+        };
+        let img = renderer.render_rgb(&Face::default(), KEY_SIZE, None, Some(&tile));
+        let background = img.get_pixel(0, 10);
+        assert!((8..KEY_SIZE).all(|y| img.get_pixel(0, y) == background && img.get_pixel(KEY_SIZE - 1, y) == background));
+        assert!(img.enumerate_pixels().any(|(_, y, p)| y > 50 && p != background));
     }
 
     #[test]

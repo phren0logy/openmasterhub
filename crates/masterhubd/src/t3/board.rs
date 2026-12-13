@@ -1,5 +1,4 @@
-use super::{linux::valid_id, native};
-use crate::controller::Msg;
+use super::linux::valid_id;
 use masterhub_core::ipc::TARGET_DIAL;
 use masterhub_core::render::LiveData;
 use masterhub_proto::Rgb;
@@ -8,8 +7,6 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
 
 pub const PAGE: &str = "T3";
 #[cfg(test)]
@@ -21,7 +18,7 @@ const GOLD: Rgb = Rgb::new(224, 175, 104);
 const PURPLE: Rgb = Rgb::new(187, 154, 247);
 const DIM: Rgb = Rgb::new(135, 148, 180);
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 enum State {
     Waiting,
     Failed,
@@ -47,7 +44,7 @@ impl State {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
     id: String,
     project: String,
@@ -105,13 +102,17 @@ fn pr_state(snapshot: &Value) -> (State, String, String) {
     (state, detail.into(), format!("{checks} / {review} / {merge}"))
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Feed {
     projects: BTreeMap<String, String>,
     entries: Vec<Entry>,
 }
 
 impl Feed {
+    pub(super) fn valid_links(&self) -> bool {
+        self.entries.iter().all(|entry| super::companion::valid_link(&entry.link, (!entry.pr).then_some(&entry.id)))
+    }
+
     pub(crate) fn parse(data: &Value, env: &str, now: i64) -> Option<Self> {
         if !valid_id(env) || data["schemaVersion"] != 2 {
             return None;
@@ -226,40 +227,14 @@ impl Feed {
     }
 }
 
-pub(super) fn spawn(sender: Sender<Msg>) -> std::io::Result<()> {
-    std::thread::Builder::new().name("t3-board".into()).spawn(move || {
-        let mut previous = None;
-        let mut auth: Option<(Instant, String)> = None;
-        loop {
-            let feed = (|| {
-                let env = std::fs::read_to_string(native::userdata()?.join("environment-id")).ok()?;
-                let addr = native::server()?;
-                if auth.as_ref().is_none_or(|(start, _)| start.elapsed() >= Duration::from_secs(45)) {
-                    auth = Some((Instant::now(), native::token(false)?));
-                }
-                let data = native::fetch(addr, &auth.as_ref()?.1, "shell")?;
-                Feed::parse(&data, env.trim(), jiff::Timestamp::now().as_millisecond())
-            })();
-            if feed.is_none() {
-                auth = None;
-            }
-            if previous.as_ref() != Some(&feed) {
-                if sender.send(Msg::T3Board(feed.clone())).is_err() {
-                    return;
-                }
-                previous = Some(feed);
-            }
-            std::thread::sleep(Duration::from_secs(12));
-        }
-    })?;
-    Ok(())
-}
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct History {
     away: bool,
     #[serde(default)]
     initialized: bool,
     observations: BTreeMap<String, (String, bool, i64)>,
+    #[serde(default)]
+    missing_since: BTreeMap<String, i64>,
 }
 
 fn digest(text: &str) -> String {
@@ -272,19 +247,7 @@ impl History {
     }
 
     fn save(&self, path: Option<&Path>) {
-        let Some(path) = path else { return };
-        let tmp = path.with_extension("json.tmp");
-        let write = || -> anyhow::Result<()> {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            std::fs::write(&tmp, serde_json::to_vec(self)?)?;
-            std::fs::rename(tmp, path)?;
-            Ok(())
-        };
-        if let Err(error) = write() {
-            log::warn!("saving T3 history: {error}");
-        }
+        save_json(self, path);
     }
 
     fn update(&mut self, feed: &Feed, now: i64) {
@@ -299,7 +262,19 @@ impl History {
                 Some(_) => (significant, now),
                 None => (significant && (entry.state <= State::Blocked || self.away || self.initialized), entry.time),
             };
+            self.missing_since.remove(&id);
             next.insert(id, (version, unread, time));
+        }
+        // A transient empty snapshot or snooze must not resurrect a read item.
+        for (id, old) in std::mem::take(&mut self.observations) {
+            if next.contains_key(&id) {
+                continue;
+            }
+            if *self.missing_since.entry(id.clone()).or_insert(now) > now - 7 * 86_400_000 {
+                next.insert(id, old);
+            } else {
+                self.missing_since.remove(&id);
+            }
         }
         self.observations = next;
         self.initialized = true;
@@ -447,7 +422,7 @@ impl Board {
             tile("Radar", &radar.clone().count().to_string(), BLUE, self.mode == Mode::Radar),
             tile("PRs", &pulls.count().to_string(), PURPLE, self.mode == Mode::Pulls),
             tile("Catch up", &unread.len().to_string(), GOLD, self.mode == Mode::CatchUp),
-            tile("Tree", &format!("{} groups", parents.len()), GREEN, self.mode == Mode::Tree),
+            tile("Tree", &format!("{} group{}", parents.len(), if parents.len() == 1 { "" } else { "s" }), GREEN, self.mode == Mode::Tree),
         ];
         for slot in start..start + 5 {
             let face = if let Some(&index) = self.rows.get(slot) {
@@ -488,7 +463,7 @@ impl Board {
             ring,
         };
         self.dial = Some(if !self.online {
-            card("T3 offline", "Last view", "Navigation only", RED)
+            card("T3 offline", "Last view", "Waiting to reconnect", RED)
         } else if self.selected.is_some() {
             let entry = &entries[self.rows[cursor]];
             let caption = if self.mode == Mode::CatchUp {
@@ -540,7 +515,25 @@ impl Board {
         self.tiles = tiles;
     }
 
+    // A PR can migrate to another publisher without changing its visible label.
+    pub fn binding(&self, target: u8) -> Option<String> {
+        let row = match target {
+            5..=9 => *self.rows.get(self.cursor() / 5 * 5 + usize::from(target - 5))?,
+            10 => self.smart?,
+            TARGET_DIAL => {
+                let id = self.selected.as_ref().or_else(|| self.path.last())?;
+                self.feed.entries.iter().position(|entry| &entry.id == id)?
+            }
+            _ => return None,
+        };
+        let entry = &self.feed.entries[row];
+        self.online.then(|| format!("{} {}", entry.id, entry.link))
+    }
+
     fn open(&self, index: usize) -> Action {
+        if !self.online {
+            return Action::Ignore;
+        }
         let entry = &self.feed.entries[index];
         Action::Open { link: entry.link.clone(), id: entry.id.clone() }
     }
@@ -647,4 +640,113 @@ impl Board {
 
 fn step(position: usize, count: usize, forward: bool) -> usize {
     if forward { (position + 1) % count } else { (position + count - 1) % count }
+}
+
+// Keep the same renderer, font, status colours and light settings on real and virtual hubs.
+pub fn render(
+    renderer: &masterhub_core::render::Renderer,
+    config: &masterhub_core::config::Config,
+    data: &LiveData,
+    size: u32,
+    turn: u16,
+) -> anyhow::Result<Vec<u8>> {
+    use masterhub_core::config::{Color, Face};
+    let status = &config.status;
+    let base = config.leds.base.unwrap_or(status.working).0;
+    let tint = |color: Rgb| match color {
+        BLUE => status.working.0,
+        GREEN => status.ready.0,
+        RED => status.attention.0,
+        GOLD => Rgb::new(status.attention.0.r, status.ready.0.g, status.attention.0.b),
+        PURPLE => base,
+        _ => color,
+    };
+    let mut live = data.clone();
+    match &mut live {
+        LiveData::Tile { accent, .. } => *accent = tint(*accent),
+        LiveData::Radar { colors, ring, .. } => {
+            *colors = colors.map(tint);
+            *ring = tint(*ring);
+        }
+        LiveData::Card { ring, .. } => *ring = tint(*ring),
+        _ => {}
+    }
+    let face = Face { background: Some(Color(Rgb::new(base.r / 9, base.g / 9, base.b / 9))), ..Default::default() };
+    renderer.render(&face, size, None, Some(&live), turn)
+}
+
+/// Bounded local activity journal, separate from the controller's read cursor.
+/// Neither file needs titles, project names, request text, or navigable links.
+#[derive(Default, Serialize, Deserialize)]
+pub(crate) struct Activity {
+    latest: BTreeMap<String, String>,
+    changes: std::collections::VecDeque<(i64, String, State)>,
+}
+
+impl Activity {
+    fn path() -> Option<std::path::PathBuf> {
+        Some(crate::state::default_path()?.with_file_name("t3-activity.json"))
+    }
+    pub(crate) fn load() -> Self {
+        Self::path().and_then(|p| std::fs::read(p).ok()).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+    pub(crate) fn print_recent(&self) {
+        for (time, id, state) in self.changes.iter().rev().take(30) {
+            if let Ok(stamp) = jiff::Timestamp::from_millisecond(*time) {
+                println!("{stamp}  {:.10}  {state:?}", id);
+            }
+        }
+    }
+
+    pub(super) fn record(&mut self, feed: &Feed) {
+        if self.observe(feed, jiff::Timestamp::now().as_millisecond()) {
+            save_json(self, Self::path().as_deref());
+        }
+    }
+    fn observe(&mut self, feed: &Feed, now: i64) -> bool {
+        let mut next = BTreeMap::new();
+        for entry in feed.entries.iter().filter(|e| !e.settled) {
+            let id = digest(&entry.id);
+            let version = digest(&entry.version);
+            if self.latest.get(&id).is_some_and(|old| old != &version)
+                || (!self.latest.contains_key(&id) && entry.state <= State::Blocked)
+            {
+                self.changes.push_back((now, id.clone(), entry.state));
+                if self.changes.len() > 512 {
+                    self.changes.pop_front();
+                }
+            }
+            next.insert(id, version);
+        }
+        if next == self.latest {
+            return false;
+        }
+        self.latest = next;
+        true
+    }
+}
+fn save_json(value: &impl Serialize, path: Option<&Path>) {
+    let Some(path) = path else { return };
+    let tmp = path.with_extension("json.tmp");
+    let write = || -> anyhow::Result<()> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(&tmp)?;
+        file.write_all(&serde_json::to_vec(value)?)?;
+        file.sync_all()?;
+        std::fs::rename(tmp, path)?;
+        Ok(())
+    };
+    if let Err(error) = write() {
+        log::warn!("saving T3 history: {error}");
+    }
 }

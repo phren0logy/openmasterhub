@@ -60,8 +60,9 @@ focus the host window but does not select a particular T3 tab.
 
 **T3 Code on Linux:** start the service with `masterhubd --t3` (not the MCP command).
 Keep the OpenMasterHUB stdio MCP server enabled in T3. The service finds this user's
-`masterhubd mcp` processes in `/proc` and reads their `T3CODE_THREAD_ID`. It uses
-`t3 thread show <id> --messages 0 --json` to fetch metadata, not chat messages.
+`masterhubd mcp` processes in `/proc` and reads their `T3CODE_THREAD_ID`. The
+companion joins those IDs to one local T3 shell snapshot. Only pending
+requests require extra `t3 thread show <id> --messages 0 --json` lookups.
 The service needs `t3`, `timeout`, `curl` and `xdg-open` on PATH and the T3 desktop URL handler.
 
 Use the existing `claude_session` widget and matching `session` key action. Each
@@ -98,8 +99,9 @@ leaves the question for T3. No keystrokes or chat messages are sent.
 
 On Linux, start `masterhubd --t3` with a profile page named exactly `T3`.
 Place it after the page you want Back to return to. Add a key with
-`press = { page = "T3" }` on that preceding page. Restart the service after
-adding the page for the first time. The board temporarily replaces that
+`press = { page = "T3" }` on that preceding page. A dedicated single-page profile can instead
+use `apps` to follow the editor. Back then returns to the previous profile.
+The board temporarily replaces that
 page's keys, dial and rollers. Live claims and module-specific layouts take
 precedence. Other pages keep their ordinary bindings.
 
@@ -133,12 +135,64 @@ children, then press the dial on the group summary to open the parent.
 Use Up to climb one level. Recent settled children are visible for 24 hours
 under active parents. Forks are independent.
 
-The board polls T3's local protocol v2 shell snapshot every 12 seconds using
-short-lived read access. It shows the last view during outages. Changes that
-begin and end between polls may be missed. The snapshot can include message
-previews. Only hashed identifiers and state fingerprints, timestamps and flags
-are saved in `$XDG_STATE_HOME/openmasterhub/t3-history.json` (default base
-`~/.local/state`). No separate GitHub credentials are required.
+The board follows the config font, status colours and base LED colour on
+reload. After a row, Return or dial binding changes, the hub waits until
+the image transfer completes and another 180 ms elapse before accepting an
+activation. During an outage the last view remains visible with navigation
+disabled for session links. Use Back to leave the board.
+
+### T3 discovery and history
+
+On Linux `--t3` starts a separate `masterhub-t3` process using the same
+executable in `t3-companion` mode. The companion fetches a local protocol v2
+shell snapshot with short-lived read access, then waits four seconds between
+successful polls. It retries offline sources with a delay capped at 24 seconds.
+The daemon restarts the process on EOF, invalid data or 38 seconds of silence.
+Changes between polls can be missed. The inbox and explicit answer validation
+remain in the daemon.
+
+For development, `MASTERHUB_T3_SOURCE` can point to a trusted executable
+taking no arguments. It writes newline-delimited JSON on stdout. Each line
+is a complete version 1 frame, either `{"version":1,"snapshot":null}` while
+offline or a snapshot with `board` and `threads` matching the Rust types in
+`t3/companion.rs`. Only local thread links are accepted. This prototype has
+no listening socket or agent registration API. Treat the stream as private.
+It includes thread names and IDs. Tokens and shell message previews stay out
+of the stream.
+
+Under `$XDG_STATE_HOME/openmasterhub` (default `~/.local/state/openmasterhub`),
+`t3-history.json` stores the read cursor and Away flag. Missing items keep
+their read state for seven days. `t3-activity.json` holds fingerprints and
+up to 512 transitions. Run `masterhubd t3-history` for the last 30 timestamps,
+hashed IDs and states. Neither file contains titles, messages or links.
+
+### Offline board simulator
+
+Pass an optional config path to reuse its font, status colours and static
+LED colours. The simulator decodes the same JPEGs sent to the displays.
+The three strips below the displays represent base, knob and fader colours.
+The simulator skips physical timing, lighting effects, focus and USB I/O.
+It never opens a thread or submits an answer.
+
+```sh
+masterhubd t3-sim <<'EOF'
+{"demo":12}
+{"render":"radar.png"}
+{"input":["roller",0,"away"]}
+{"input":["dial",0,"cw"]}
+{"render":"selection.png"}
+{"question":{"text":"Which build?","choices":["Debug","Release"]}}
+{"render":"question.png"}
+{"input":["key",1,"down"]}
+"offline"
+{"render":"offline.png"}
+EOF
+```
+
+Each input line produces one JSON result. Queue several questions to exercise
+the top row and dial, or send `{"snapshot":...}` containing a synthetic v2
+shell snapshot to replace the feed. A fresh demo or snapshot reconnects.
+Use `cargo test --locked -p masterhubd --test t3_sim` for automated replay.
 
 **Claude Desktop** (Settings › Developer › Edit Config, `claude_desktop_config.json`) and other
 clients with an `mcpServers` file:

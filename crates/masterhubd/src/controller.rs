@@ -114,6 +114,8 @@ struct Module {
     faders: Option<[u8; 5]>,
     /// What each display target currently shows.
     shown: HashMap<u8, Arc<Vec<u8>>>,
+    // Dynamic controls wait for the matching image transfer. Coalesced frames never arm it.
+    bindings: HashMap<u8, (String, Arc<std::sync::OnceLock<Instant>>)>,
     /// Where the module sits on its Base, once the Base is known.
     placement: Option<layout::Placement>,
     /// Serial of the Base the module sits on (a Base's own serial for a Base).
@@ -424,6 +426,7 @@ impl Controller {
                         knob_buttons: KeyTracker::default(),
                         faders: None,
                         shown: HashMap::new(),
+                        bindings: HashMap::new(),
                         placement: None,
                         base: None,
                         key_turn: 0,
@@ -2088,6 +2091,7 @@ impl Controller {
         if let Some(owner) = self.claims.owner(Control::of_target(ctl)) {
             self.anims.remove(&(serial.to_owned(), target));
             let frame = self.claims.get(owner).and_then(|c| c.frames.get(&ctl).cloned());
+            let binding = frame.as_ref().and_then(|_| self.question_binding(owner));
             // Nothing pushed yet: blank, rather than the config's face under it.
             let jpeg = match frame {
                 Some(f) => f,
@@ -2096,7 +2100,7 @@ impl Controller {
                     Err(e) => return log::error!("rendering: {e:#}"),
                 },
             };
-            self.show(serial, target, jpeg, true);
+            self.show_bound(serial, target, jpeg, true, binding);
             return;
         }
         if target == TARGET_DIAL {
@@ -2117,12 +2121,13 @@ impl Controller {
         }
         #[cfg(target_os = "linux")]
         if self.board_active() && self.lane(serial).is_none()
-            && let Some(data) = self.board.as_ref().and_then(|board| board.display(ctl))
+            && let Some(board) = self.board.as_ref()
+            && let Some(data) = board.display(ctl)
         {
             self.anims.remove(&(serial.to_owned(), target));
-            let face = Face { background: Color::parse("#101423"), ..Default::default() };
-            match self.renderer.render(&face, size, None, Some(data), self.turn_for(serial)) {
-                Ok(jpeg) => self.show(serial, target, Arc::new(jpeg), false),
+            let binding = board.binding(ctl);
+            match crate::t3::board::render(&self.renderer, &self.config, data, size, self.turn_for(serial)) {
+                Ok(jpeg) => self.show_bound(serial, target, Arc::new(jpeg), false, binding),
                 Err(error) => log::error!("rendering T3 board: {error:#}"),
             }
             return;
@@ -2156,13 +2161,25 @@ impl Controller {
     /// Send an image to a display target if it changed. `throttle`: claimed frames, whose
     /// `display` events are rate-limited (see [`Controller::flush_displays`]).
     fn show(&mut self, serial: &str, target: u8, jpeg: Arc<Vec<u8>>, throttle: bool) {
+        self.show_bound(serial, target, jpeg, throttle, None);
+    }
+
+    fn show_bound(&mut self, serial: &str, target: u8, jpeg: Arc<Vec<u8>>, throttle: bool, binding: Option<String>) {
         let Some(m) = self.modules.get_mut(serial) else { return };
-        if m.shown.get(&target).is_some_and(|old| *old == jpeg) {
+        if m.shown.get(&target).is_some_and(|old| *old == jpeg)
+            && m.bindings.get(&target).map(|(id, _)| id) == binding.as_ref()
+        {
             return;
         }
+        m.bindings.remove(&target);
+        let written = binding.map(|id| {
+            let done = Arc::new(std::sync::OnceLock::new());
+            m.bindings.insert(target, (id, done.clone()));
+            done
+        });
         m.shown.insert(target, jpeg.clone());
         let it = if target == TARGET_DIAL { ImageTarget::Dial } else { ImageTarget::Key(target) };
-        let _ = m.tx.send(DeviceCmd::Image { target: it, jpeg: jpeg.clone() });
+        let _ = m.tx.send(DeviceCmd::Image { target: it, jpeg: jpeg.clone(), written });
         let key = (serial.to_owned(), target);
         self.snapshot.lock().unwrap().displays.insert(key.clone(), jpeg.clone());
         if throttle && self.display_sent.get(&key).is_some_and(|t| t.elapsed() < DISPLAY_EVERY) {
@@ -2358,6 +2375,13 @@ impl Controller {
                 continue;
             }
             let claim = self.claims.owner(target);
+            let ctl = if control == "dial" { TARGET_DIAL } else { index };
+            if event == "down" && matches!(control, "key" | "dial")
+                && let Some(id) = claim.and_then(|owner| self.question_binding(owner))
+                && !self.binding_ready(serial, ctl, &id, at)
+            {
+                continue;
+            }
             let msg = InputMsg {
                 serial: serial.to_owned(),
                 control: control.into(),
@@ -2374,6 +2398,9 @@ impl Controller {
             if self.board_active() && self.lane(serial).is_none() && self.picker.is_none()
                 && matches!(control, "key" | "dial" | "roller")
             {
+                if event == "down" && matches!(ctl, 5..=10 | TARGET_DIAL) && !self.board_ready(serial, ctl, at) {
+                    continue;
+                }
                 self.board_input(control, index, event);
                 continue;
             }
@@ -2396,13 +2423,41 @@ impl Controller {
     }
 
     #[cfg(target_os = "linux")]
+    fn board_ready(&self, serial: &str, ctl: u8, at: Instant) -> bool {
+        let Some(board) = &self.board else { return false };
+        let Some(id) = board.binding(ctl) else {
+            // First dial press selects a row without activating it.
+            return ctl == TARGET_DIAL;
+        };
+        self.binding_ready(serial, ctl, &id, at)
+    }
+
+    fn question_binding(&self, owner: u64) -> Option<String> {
+        let claim = self.claims.get(owner)?;
+        crate::mcp::ask::is_question(&claim.name, claim.program.as_deref()).then(|| format!("question/{owner}"))
+    }
+
+    fn binding_ready(&self, serial: &str, ctl: u8, id: &str, at: Instant) -> bool {
+        let hw = if ctl == TARGET_DIAL { ctl } else { self.key_of(serial, ctl) };
+        // Compare the worker's input timestamp, even if the controller was busy
+        // rendering for long enough that a queued press looks fresh at dispatch.
+        self.modules[serial].bindings.get(&hw).is_some_and(|(shown, written)| {
+            shown == id && written.get().is_some_and(|time| at.saturating_duration_since(*time) >= Duration::from_millis(180))
+        })
+    }
+
+    #[cfg(target_os = "linux")]
     fn board_input(&mut self, control: &str, index: u8, event: &str) {
         use crate::t3::board::Action as BoardAction;
         let path = self.state_path.as_ref().map(|path| path.with_file_name("t3-history.json"));
         let Some(board) = self.board.as_mut() else { return };
         match board.input(control, index, event, path.as_deref()) {
             BoardAction::Back => {
-                self.navigate(&Action::Page("prev".into()));
+                if self.profile_ref().is_some_and(|p| p.pages.len() == 1) {
+                    self.navigate(&Action::Back(true));
+                } else {
+                    self.navigate(&Action::Page("prev".into()));
+                }
                 return;
             }
             BoardAction::Open { link, id } => {
@@ -3246,6 +3301,33 @@ press = { page = "One" }
 
     #[cfg(target_os = "linux")]
     #[test]
+    fn t3_single_page_profile_follows_focus_and_back_returns_to_desktop() {
+        let mut hub = controller(r#"
+[[profile]]
+name = "Desktop"
+[[profile.page]]
+name = "Main"
+[[profile]]
+name = "Development"
+apps = ["editor"]
+base = "Desktop"
+[[profile.page]]
+name = "T3"
+"#);
+        hub.handle(Msg::T3Board(None));
+        focus(&mut hub, "editor");
+        assert!(hub.board_active());
+        hub.board_input("key", 0, "down");
+        assert_eq!(hub.profile_name(), Some("Desktop"));
+        focus(&mut hub, "other");
+        focus(&mut hub, "editor");
+        assert!(hub.board_active());
+        focus(&mut hub, "other");
+        assert_eq!(hub.profile_name(), Some("Desktop"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
     fn t3_board_routes_real_input_edges_and_restores_claimed_displays() {
         use crate::t3::board::Feed;
         let mut hub = controller(r#"
@@ -3268,8 +3350,8 @@ cw = { volume = "+2" }
             hub.handle(Msg::Connected { info, firmware: None, commands, needs_replug: false });
         }
         let press = |hub: &mut Controller, index| {
-            hub.input("keys", InputReport::Keys(std::array::from_fn(|key| key == index)));
-            hub.input("keys", InputReport::Keys([false; KEY_COUNT]));
+            hub.input("keys", InputReport::Keys(std::array::from_fn(|key| key == index)), Instant::now());
+            hub.input("keys", InputReport::Keys([false; KEY_COUNT]), Instant::now());
         };
         let data = serde_json::json!({"schemaVersion":2,"projects":[{"id":"p","title":"Sample"}],
             "threads":[{"id":"first","title":"Test","projectId":"p","status":"running"}]});
@@ -3282,18 +3364,42 @@ cw = { volume = "+2" }
         let radar = hub.modules["dial"].shown[&TARGET_DIAL].clone();
         assert_ne!(radar, media);
         assert_eq!(hub.modules["keys"].shown.len(), 15);
+        let done = hub.modules["keys"].bindings[&5].1.clone();
+        assert!(!hub.board_ready("keys", 5, Instant::now()));
+        let pixels = hub.modules["keys"].shown[&5].clone();
+        let mut changed = data.clone();
+        changed["threads"][0]["id"] = "second".into();
+        hub.handle(Msg::T3Board(Feed::parse(&changed, "env", 0)));
+        assert_eq!(pixels, hub.modules["keys"].shown[&5]);
+        done.set(Instant::now() - Duration::from_secs(1)).unwrap();
+        assert!(!hub.board_ready("keys", 5, Instant::now()), "a late transfer cannot arm another thread");
+        press(&mut hub, 5);
+        hub.modules["keys"].bindings[&5].1.set(Instant::now() - Duration::from_secs(1)).unwrap();
+        assert!(hub.board_ready("keys", 5, Instant::now()));
+        assert!(!hub.board_ready("keys", 5, Instant::now() - Duration::from_secs(2)));
+        hub.handle(Msg::T3Board(None));
+        assert!(!hub.board_ready("keys", 5, Instant::now()));
+        hub.handle(Msg::T3Board(Feed::parse(&data, "env", 0)));
+        assert!(!hub.board_ready("keys", 5, Instant::now()));
         for jpeg in hub.modules["keys"].shown.values() {
             assert_eq!(image::load_from_memory(jpeg).unwrap().width(), KEY_SIZE);
         }
-        hub.input("rollers", InputReport::Rollers { left: Some(Roll::Away), right: None });
+        hub.input("rollers", InputReport::Rollers { left: Some(Roll::Away), right: None }, Instant::now());
         assert_ne!(radar, hub.modules["dial"].shown[&TARGET_DIAL]);
         let filtered = hub.modules["dial"].shown[&TARGET_DIAL].clone();
-        hub.input("dial", InputReport::DialTurn(Rotation::Clockwise));
+        hub.input("dial", InputReport::DialTurn(Rotation::Clockwise), Instant::now());
         let selected = hub.modules["dial"].shown[&TARGET_DIAL].clone();
         assert_ne!(filtered, selected);
-        hub.handle(Msg::Claim { claim: 17, name: "Test question".into(),
+        hub.handle(Msg::Claim { claim: 17, name: "Agent question".into(),
             controls: Controls { keys: vec![2], dial: true, ..Default::default() },
-            apps: vec![], priority: 100, pid: None, program: None });
+            apps: vec![], priority: 100, pid: None, program: Some("OpenMasterHUB MCP".into()) });
+        assert!(!hub.binding_ready("keys", 2, "question/17", Instant::now()));
+        hub.handle(Msg::Frame { claim: 17, target: 2, jpeg: pixels });
+        let at = Instant::now();
+        hub.modules["keys"].bindings[&2].1.set(at).unwrap();
+        assert!(!hub.binding_ready("keys", 2, "question/17", at));
+        assert!(hub.binding_ready("keys", 2, "question/17", at + Duration::from_secs(1)));
+        assert!(!hub.binding_ready("keys", 2, "question/18", at + Duration::from_secs(1)));
         assert_ne!(selected, hub.modules["dial"].shown[&TARGET_DIAL]);
         press(&mut hub, 2);
         hub.handle(Msg::Release { claim: 17 });

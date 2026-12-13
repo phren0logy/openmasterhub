@@ -62,6 +62,8 @@ fn usage() -> String {
   --check        validate the config and exit
   --list         list connected modules and exit
   --no-modules   open no modules (try the app or `mcp` against a test config)
+  t3-history     print recent anonymized board transitions (Linux)
+  t3-sim [CONFIG]   replay synthetic board events from stdin (Linux)
   --t3           show T3 sessions and answer selection questions (Linux)
 
 Logging: RUST_LOG=debug masterhubd"
@@ -69,6 +71,16 @@ Logging: RUST_LOG=debug masterhubd"
 }
 
 fn main() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    match std::env::args().nth(1).as_deref() {
+        Some("t3-companion") => return t3::companion::run(),
+        Some("t3-history") => {
+            t3::board::Activity::load().print_recent();
+            return Ok(());
+        }
+        Some("t3-sim") => return t3::sim::run(),
+        _ => {}
+    }
     if let Some(command @ ("claude-hook" | "codex-hook")) = std::env::args().nth(1).as_deref() {
         claude::hook(command == "codex-hook");
         return Ok(());

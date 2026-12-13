@@ -189,7 +189,8 @@ fn empty_and_offline_snapshots_preserve_pending_work_without_panics() {
     }
     load(&mut board, vec![thread("job", "failed")]);
     board.update(None, None);
-    assert_eq!(key(&mut board, 10), open("job"));
+    assert_eq!(key(&mut board, 10), Action::Ignore);
+    assert_eq!(key(&mut board, 5), Action::Ignore);
     assert!(matches!(board.display(TARGET_DIAL),Some(LiveData::Card{caption,..}) if caption=="T3 offline"));
 }
 
@@ -288,4 +289,38 @@ fn randomized_navigation_stays_in_bounds_across_feed_changes() {
         assert!(board.rows.is_empty() || board.cursor() < board.rows.len());
         assert!(board.rows.iter().all(|index| *index < board.feed.entries.len()));
     }
+}
+
+#[test]
+fn history_survives_empty_feed_and_expires_after_a_week() {
+    let mut board = Board::default();
+    load(&mut board, vec![thread("old", "failed")]);
+    board.acknowledge("old", None);
+    load(&mut board, vec![]);
+    load(&mut board, vec![thread("old", "failed")]);
+    assert_eq!(key(&mut board, 10), Action::Ignore);
+    board.history.update(&Feed::default(), 1000);
+    board.history.update(&Feed::default(), 1000 + 7 * 86_400_000);
+    assert!(board.history.observations.is_empty());
+}
+
+#[test]
+fn activity_survives_restart_and_caps_bursts() {
+    let mut log=Activity::default();
+    for n in 0..520 {
+        let mut row=thread("private-session","failed");
+        row["latestRunId"]=json!(n);
+        let feed=Feed::parse(&snapshot(vec![row]),"env",n).unwrap();
+        assert!(log.observe(&feed,n));
+        assert!(!log.observe(&feed,n));
+        if n==20 {
+            let bytes=serde_json::to_string(&log).unwrap();
+            assert!(!bytes.contains("private-session") && !bytes.contains("t3code"));
+            log=serde_json::from_str(&bytes).unwrap();
+            assert!(!log.observe(&feed,n));
+        }
+    }
+    assert_eq!(log.changes.len(),512);
+    assert_eq!(log.changes.front().unwrap().0,8);
+    assert_eq!(log.changes.back().unwrap().0,519);
 }

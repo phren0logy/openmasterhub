@@ -1,6 +1,6 @@
 use masterhub_core::ipc::Status;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Thread {
     pub id: String,
     pub title: String,
@@ -20,16 +20,17 @@ mod native;
 pub(crate) mod board;
 
 #[cfg(target_os = "linux")]
+pub(crate) mod companion;
+#[cfg(target_os = "linux")]
+pub(crate) mod sim;
+#[cfg(target_os = "linux")]
 mod linux {
     use super::*;
-    use crate::controller::Msg;
     use serde::Deserialize;
     use std::collections::BTreeMap;
     use std::fs;
     use std::os::unix::fs::MetadataExt;
     use std::process::Command;
-    use std::sync::mpsc::Sender;
-    use std::time::{Duration, Instant};
 
     #[derive(Deserialize)]
     struct Response {
@@ -87,7 +88,7 @@ mod linux {
         })
     }
 
-    fn connections() -> std::io::Result<BTreeMap<String, u32>> {
+    pub(super) fn connections() -> std::io::Result<BTreeMap<String, u32>> {
         let uid = fs::metadata("/proc/self")?.uid();
         let mut ids = BTreeMap::new();
         for entry in fs::read_dir("/proc")?.flatten() {
@@ -131,44 +132,6 @@ mod linux {
         parse(&output.stdout, id, parent)
     }
 
-    pub fn spawn(sender: Sender<Msg>, config: &masterhub_core::config::Config) -> std::io::Result<()> {
-        if config.profiles.iter().any(|profile| profile.pages.iter().any(|page| page.name == super::board::PAGE)) {
-            super::board::spawn(sender.clone())?;
-        }
-        let inbox = super::inbox::spawn(config)?;
-        std::thread::Builder::new().name("t3".into()).spawn(move || {
-            let mut cache = BTreeMap::<String, (Instant, Thread)>::new();
-            let mut previous = Vec::new();
-            loop {
-                let Ok(ids) = connections() else { return };
-                cache.retain(|id, (_, thread)| ids.get(id) == Some(&thread.parent));
-                for (id, parent) in ids {
-                    if let Some((updated, thread)) = cache.get(&id) {
-                        let interval = if thread.status == Status::Attention { 4 } else { 10 };
-                        if updated.elapsed() < Duration::from_secs(interval) {
-                            continue;
-                        }
-                    }
-                    if let Some(thread) = lookup(&id, parent) {
-                        cache.insert(id, (Instant::now(), thread));
-                    } else if cache.get(&id).is_some_and(|(updated, _)| updated.elapsed() > Duration::from_secs(90)) {
-                        cache.remove(&id);
-                    }
-                }
-                let current: Vec<_> = cache.values().map(|(_, thread)| thread.clone()).collect();
-                if current != previous {
-                    let _ = inbox.send(current.clone());
-                    if sender.send(Msg::T3Threads(current.clone())).is_err() {
-                        return;
-                    }
-                    previous = current;
-                }
-                std::thread::sleep(Duration::from_secs(3));
-            }
-        })?;
-        Ok(())
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -209,4 +172,4 @@ mod linux {
 #[cfg(target_os = "linux")]
 pub(crate) use linux::lookup;
 #[cfg(target_os = "linux")]
-pub use linux::spawn;
+pub use companion::spawn;

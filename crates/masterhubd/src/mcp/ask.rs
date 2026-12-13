@@ -107,8 +107,12 @@ fn question_controls() -> Controls {
     Controls { keys: (0..MAX_CHOICES as u8).collect(), dial: true, ..Default::default() }
 }
 
+pub(crate) fn is_question(name: &str, program: Option<&str>) -> bool {
+    name == QUESTION_NAME && program == Some(QUESTION_PROGRAM)
+}
+
 pub(crate) fn claim_priority(name: &str, program: Option<&str>, priority: i32, claim: u64) -> i32 {
-    if name == QUESTION_NAME && program == Some(QUESTION_PROGRAM) && priority >= PRIORITY {
+    if is_question(name, program) && priority >= PRIORITY {
         i32::MAX - claim.min((i32::MAX - PRIORITY) as u64) as i32
     } else {
         priority
@@ -186,14 +190,22 @@ fn wait(conn: &mut Conn<'_>, ask: &Ask, claim: u64, poll: &dyn Fn() -> Option<An
 }
 
 fn draw(conn: &mut Conn<'_>, ask: &Ask, renderer: &Renderer, c: &ClaimState) -> Result<()> {
+    for target in question_controls().keys.into_iter().chain([TARGET_DIAL]) {
+        let turn = if target == TARGET_DIAL { c.dial_turn } else { c.key_turn };
+        let jpeg = render_target(ask, renderer, target, turn)?;
+        conn.call(Request::Frame { claim: c.claim, target, jpeg: DisplayImage::new("", 0, &jpeg).jpeg })?;
+    }
+    Ok(())
+}
+
+pub(crate) fn render_target(ask: &Ask, renderer: &Renderer, index: u8, turn: u16) -> Result<Vec<u8>> {
     let white = Color::parse("#ffffff");
-    for index in question_controls().keys {
+    if index != TARGET_DIAL {
         let face = match ask.choices.get(usize::from(index)) {
             Some((label, color)) => Face { label: Some(label.clone()), background: Some(*color), text_color: white, ..Default::default() },
             None => Face { background: Color::parse("#000000"), ..Default::default() },
         };
-        let jpeg = renderer.render(&face, KEY_SIZE, None, None, c.key_turn)?;
-        conn.call(Request::Frame { claim: c.claim, target: index, jpeg: DisplayImage::new("", 0, &jpeg).jpeg })?;
+        return renderer.render(&face, KEY_SIZE, None, None, turn);
     }
     // A card: the asking session's name small on top, the question, a ring in the attention colour.
     let card = LiveData::Question {
@@ -201,9 +213,7 @@ fn draw(conn: &mut Conn<'_>, ask: &Ask, renderer: &Renderer, c: &ClaimState) -> 
         text: ask.question.clone(),
         ring: ask.ring.0,
     };
-    let jpeg = renderer.render(&Face::default(), DIAL_SIZE, None, Some(&card), c.dial_turn)?;
-    conn.call(Request::Frame { claim: c.claim, target: TARGET_DIAL, jpeg: DisplayImage::new("", 0, &jpeg).jpeg })?;
-    Ok(())
+    renderer.render(&Face::default(), DIAL_SIZE, None, Some(&card), turn)
 }
 
 /// Requests on the ask's own connection. Events that arrive while waiting for an answer are
