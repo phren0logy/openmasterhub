@@ -93,3 +93,36 @@ fn rapid_attention_churn_never_activates_another_row() {
         assert!(pair[1]["action"].as_str().unwrap().contains(&format!("id: \"job-{n}\"")));
     }
 }
+
+#[test]
+fn activation_survives_a_minimal_feed_but_tree_and_pr_views_need_more() {
+    // Model what an adapter could retain from session identity, project and status alone.
+    // This exercises our board, not a proposed upstream wire format.
+    let parent = json!({"id":"root","projectId":"p","title":"Parent","status":"running"});
+    let child = json!({"id":"child","projectId":"p","title":"Child","status":"completed"});
+    let run = |mut parent: Value, mut child: Value, rich: bool| {
+        if rich {
+            parent["pullRequests"] = json!([{"repository":"example/hub","number":42,
+                "snapshot":{"state":"open","checksState":"passing"}}]);
+            child["lineage"] = json!({"parentThreadId":"root","relationshipToParent":"subagent"});
+        }
+        replay(vec![
+            json!({"snapshot":{"schemaVersion":2,"projects":[{"id":"p","title":"Project"}],
+                "threads":[parent,child]}}),
+            json!({"input":["key",5,"down"]}),
+            json!({"input":["key",2,"down"]}),
+            json!({"input":["key",4,"down"]}),
+            json!("offline"),
+            json!({"input":["key",5,"down"]}),
+        ])
+    };
+    let full = run(parent.clone(), child.clone(), true);
+    let minimal = run(parent, child, false);
+    assert_eq!(minimal[1]["action"], full[1]["action"]);
+    assert!(minimal[1]["action"].as_str().unwrap().starts_with("Open"));
+    for view in [2, 3] {
+        assert!(full[view]["rows"][0].is_string());
+        assert!(minimal[view]["rows"].as_array().unwrap().iter().all(Value::is_null));
+    }
+    assert_eq!(minimal[5]["action"], "Ignore");
+}
