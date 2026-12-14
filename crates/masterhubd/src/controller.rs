@@ -1296,6 +1296,8 @@ impl Controller {
     /// The earliest of the feedback timers.
     fn next_timer(&self) -> Option<Instant> {
         [
+            #[cfg(target_os = "linux")]
+            self.board.as_ref().and_then(|board| board.preview_deadline()),
             self.card.as_ref().map(|c| c.1),
             self.picker.as_ref().map(|p| p.until),
             self.dial_hold.as_ref().filter(|h| !h.fired).map(|h| h.since + LONG_PRESS),
@@ -1308,6 +1310,13 @@ impl Controller {
     }
 
     fn advance_timers(&mut self, now: Instant) {
+        #[cfg(target_os = "linux")]
+        if let Some(link) = self.board.as_mut().and_then(|board| board.take_preview(now))
+            && self.board_active() && !self.paused && !self.power.asleep() && self.picker.is_none()
+            && let Err(error) = crate::claude::open_link(&link)
+        {
+            log::warn!("could not open T3 Catch up selection: {error}");
+        }
         if self.card.as_ref().is_some_and(|c| now >= c.1) {
             self.card = None;
             self.refresh_dials();

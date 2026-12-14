@@ -34,6 +34,15 @@ This is an in-process adapter. It adds no listener, polling loop or credentials.
 The Board source tests exercise registration and replacement against the real
 registry, including privacy, malformed links, cycles, and snapshot limits.
 
+## Catch up on the T3 page
+
+Press **Catch up** to open the newest unread item in T3 Code. PR items open the
+thread tracking the PR. **Prev** and **Next** move one item at a time in this view.
+Turn the dial or the right roller to browse, then pause for 300 ms to open the
+selected thread. Scrolling keeps items unread on the hub. Press the dial or a
+middle-row key to open and acknowledge an item. **Radar** leaves this view.
+An empty list, an offline feed and background updates never open a thread.
+
 ## Using the widgets
 
 With the companion running, choose **Agent session** and enter `t3` as provider.

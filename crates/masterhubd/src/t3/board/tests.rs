@@ -326,3 +326,67 @@ fn activity_survives_restart_and_caps_bursts() {
 }
 
 mod source;
+
+#[test]
+fn catch_up_opens_newest_and_steps_one_at_a_time_without_reading() {
+    let mut b = Board::default();
+    load(&mut b, vec![]);
+    let mut fresh = thread("new:1", "completed");
+    fresh["updatedAt"] = json!("2026-01-02T00:00:00Z");
+    load(&mut b, vec![thread("old", "failed"), fresh]);
+    key(&mut b, 3);
+    b.input("key", 3, "up", None);
+    assert_eq!(b.take_preview(Instant::now()).as_deref(), Some("t3code://threads/env/new%3A1"));
+    assert!(b.take_preview(Instant::now()).is_none());
+    key(&mut b, 14);
+    assert_eq!(b.take_preview(Instant::now()).as_deref(), Some("t3code://threads/env/old"));
+    key(&mut b, 13);
+    assert_eq!(b.take_preview(Instant::now()).as_deref(), Some("t3code://threads/env/new%3A1"));
+    assert_eq!(b.rows.len(), 2);
+    assert!(matches!(dial(&mut b, "down"), Action::Open { id, .. } if id == "new:1"));
+    b.acknowledge("new:1", None);
+    assert_eq!(b.rows.len(), 1);
+    assert!(b.preview_deadline().is_none());
+}
+
+#[test]
+fn catch_up_coalesces_turns_and_cancels_stale_navigation() {
+    let mut b = Board::default();
+    let rows = vec![thread("a", "failed"), thread("b", "failed"), thread("c", "failed")];
+    load(&mut b, rows.clone());
+    key(&mut b, 3);
+    dial(&mut b, "cw");
+    b.input("roller", 1, "away", None);
+    let deadline = b.preview_deadline().unwrap();
+    assert!(b.take_preview(deadline - Duration::from_millis(1)).is_none());
+    assert_eq!(b.take_preview(deadline).as_deref(), Some("t3code://threads/env/c"));
+    dial(&mut b, "ccw");
+    key(&mut b, 1);
+    assert!(b.preview_deadline().is_none());
+    dial(&mut b, "cw");
+    assert!(b.preview_deadline().is_none());
+    key(&mut b, 3);
+    b.update(Feed::parse(&snapshot(rows.clone()), "other", 0), None);
+    assert!(b.preview_deadline().is_none());
+    key(&mut b, 3);
+    b.update(None, None);
+    load(&mut b, rows);
+    assert!(b.preview_deadline().is_none());
+    key(&mut b, 3);
+    load(&mut b, vec![]);
+    assert!(b.preview_deadline().is_none());
+    key(&mut b, 3);
+    assert!(b.preview_deadline().is_none());
+}
+
+#[test]
+fn catch_up_opens_the_publishing_thread_for_a_pr() {
+    let mut b = Board::default();
+    load(&mut b, vec![]);
+    let mut row = thread("publisher", "running");
+    row["pullRequests"] = json!([pr("failing")]);
+    load(&mut b, vec![row]);
+    key(&mut b, 3);
+    assert_eq!(b.take_preview(Instant::now()).as_deref(), Some("t3code://threads/env/publisher"));
+    assert_eq!(b.rows.len(), 1);
+}

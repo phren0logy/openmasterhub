@@ -7,6 +7,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 pub const PAGE: &str = "T3";
 mod source;
@@ -310,6 +311,8 @@ pub struct Board {
     smart: Option<usize>,
     tiles: Vec<LiveData>,
     dial: Option<LiveData>,
+    // Only explicit browsing schedules navigation. Feed updates must never steal focus.
+    preview: Option<(Instant, String, String)>,
 }
 
 #[derive(PartialEq, Debug)]
@@ -331,6 +334,9 @@ impl Board {
 
     pub fn update(&mut self, feed: Option<Feed>, path: Option<&Path>) {
         self.online = feed.is_some();
+        if !self.online {
+            self.preview = None;
+        }
         if let Some(data) = feed {
             let prior = self.history.clone();
             self.history.update(&data, jiff::Timestamp::now().as_millisecond());
@@ -411,6 +417,11 @@ impl Board {
         if !self.rows.iter().any(|&index| Some(&entries[index].id) == self.selected.as_ref()) {
             self.selected = None;
         }
+        if let Some((_, id, link)) = &self.preview
+            && (self.selected.as_ref() != Some(id) || entries[self.rows[self.cursor()]].link != *link)
+        {
+            self.preview = None;
+        }
         let cursor = self.cursor();
         let start = cursor / 5 * 5;
         let project =
@@ -444,7 +455,11 @@ impl Board {
             tiles.push(face);
         }
         let pages = self.rows.len().div_ceil(5).max(1);
-        let page = format!("{}/{pages}", cursor / 5 + 1);
+        let page = if self.mode == Mode::CatchUp {
+            format!("{}/{}", (cursor + 1).min(self.rows.len()), self.rows.len())
+        } else {
+            format!("{}/{pages}", cursor / 5 + 1)
+        };
         tiles.extend([
             self.smart.map_or_else(
                 || tile("Return", "Clear", DIM, false),
@@ -476,7 +491,7 @@ impl Board {
                     .and_then(|time| jiff::Timestamp::from_millisecond(time).ok())
                     .map(|stamp| stamp.to_zoned(jiff::tz::TimeZone::system()).strftime("%H:%M").to_string())
                     .unwrap_or_default();
-                format!("{time} · {}", entry.detail)
+                format!("Catch up · {time}")
             } else if entry.pr {
                 format!("PR cache · {}/{}", cursor + 1, self.rows.len())
             } else {
@@ -549,6 +564,21 @@ impl Board {
         }
     }
 
+    pub fn preview_deadline(&self) -> Option<Instant> {
+        self.preview.as_ref().map(|p| p.0)
+    }
+
+    /// Consume a single settled selection. Opening for context does not mark it read.
+    pub fn take_preview(&mut self, now: Instant) -> Option<String> {
+        if now < self.preview_deadline()? {
+            return None;
+        }
+        let (_, id, link) = self.preview.take()?;
+        let entry = self.feed.entries.get(*self.rows.get(self.cursor())?)?;
+        (self.online && self.mode == Mode::CatchUp && self.selected.as_ref() == Some(&id)
+            && entry.id == id && entry.link == link && self.history.unread(entry).is_some()).then_some(link)
+    }
+
     fn switch(&mut self, mode: Mode) {
         self.mode = mode;
         self.selected = None;
@@ -556,6 +586,12 @@ impl Board {
     }
 
     pub fn input(&mut self, control: &str, index: u8, event: &str, path: Option<&Path>) -> Action {
+        if event != "up" {
+            self.preview = None;
+        }
+        let catch = (control, index, event) == ("key", 3, "down");
+        let browse = matches!((control, index, event),
+            ("key", 13 | 14, "down") | ("roller", 1, "away" | "toward") | ("dial", _, "cw" | "ccw"));
         match (control, index, event) {
             ("key", 0, "down") => {
                 self.switch(Mode::Radar);
@@ -603,6 +639,11 @@ impl Board {
                 }
                 self.selected = None;
             }
+            ("key", 13 | 14, "down") if self.mode == Mode::CatchUp => {
+                let next = index == 14;
+                let position = if next && self.selected.is_none() { 0 } else { step(self.cursor(), self.rows.len().max(1), next) };
+                self.select(position);
+            }
             ("key", 13 | 14, "down") => {
                 let pages = self.rows.len().div_ceil(5).max(1);
                 let page = step(self.cursor() / 5, pages, index == 14);
@@ -637,6 +678,17 @@ impl Board {
             _ => return Action::Ignore,
         }
         self.rebuild();
+        if catch && self.online && !self.rows.is_empty() {
+            self.select(0);
+            self.rebuild();
+        }
+        if (catch || browse) && self.mode == Mode::CatchUp && self.online
+            && let Some(id) = &self.selected
+        {
+            let entry = &self.feed.entries[self.rows[self.cursor()]];
+            let delay = if control == "key" { Duration::ZERO } else { Duration::from_millis(300) };
+            self.preview = Some((Instant::now() + delay, id.clone(), entry.link.clone()));
+        }
         Action::Refresh
     }
 }
