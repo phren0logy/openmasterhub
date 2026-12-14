@@ -1,41 +1,46 @@
 # T3 and native session sources
 
-[Issue 54](https://github.com/hoxton314/openmasterhub/issues/54) proposes an interface.
-As of upstream v2.6.0 there is no registry to connect to. The
-[maintainer's response](https://github.com/hoxton314/openmasterhub/issues/54#issuecomment-7410727623)
-supports a native registry, shared Base attention and routing activation back to
-the publisher. The published operations and fields are illustrative.
+The Linux T3 Board projects its existing companion feed into
+`masterhub_sessions::Session` rows for the version 1 session source contract.
+This is an in-process adapter. It adds no listener, polling loop or credentials.
 
-## Recommendation
+## Snapshot and routing
 
-Use a T3 adapter as a second source once the contract exists. Keep the local
-companion responsible for discovery, T3 credentials and opening the selected
-thread. Publish a small, read-only projection. Keep the detailed T3 board and
-validated answer path available separately. A generic session key always opens
-the session. It never submits a decision.
+* `Board::source()` returns an environment instance and a complete replacement
+  snapshot. An online empty feed retains its environment and clears the rows.
+  Offline boards return `None` even while the dedicated page shows its last view.
+  Links must match their thread IDs and agree on one validated environment.
+  Older frames can supply the environment through their links alone.
+* Use provider `t3` and scope each session ID to its instance. On environment
+  change or disconnect, retire the old lease. Check the live lease and revision
+  before calling `Board::source_link(id)`. It resolves only a current published
+  thread, using its original validated link. An ID alone can recur in another
+  environment. Activation only opens a thread.
+* The snapshot takes up to 1,024 distinct unsettled threads in Radar priority
+  order across all projects, independent of the selected page, filter or cursor.
+  PRs, hierarchy, project, run and request metadata stay on the dedicated board.
+* Native IDs up to 128 bytes pass through. Longer valid IDs use `~` followed by
+  their SHA-256 digest. The prefix cannot start a T3 ID. Titles are single-line,
+  capped at 256 UTF-8 bytes, and fall back to `T3 Code` if blank or containing
+  `://`. Treat display titles as user content.
+* A background wait counts as running, and
+  a dependency wait counts as blocked. Only human input maps to waiting.
+* Send an empty visits list. T3 supplies no verified visit timestamps here.
+  Updates, presses, and history acknowledgements cannot establish recency.
+  Navigation links, request bodies, choices,
+  transcripts, PR details, and Away history stay outside the registry.
+  The dedicated board and inbox retain their own controls and answer validation.
 
-| Behaviour | What the proposal covers | What the T3 adapter still needs |
-|---|---|---|
-| Recent keys, browsing and attention | Leased sources, visits, native widgets, review state and urgency across providers | Actual visits from T3. The board uses update times for activity. A background update or an activation request does not establish a visit. |
-| Opening the right thread | A connection-bound activation event and a binding to the last written image | Map the opaque ID to the exact T3 environment and thread, expire on disconnect, suppress input during a transfer and drop late events. Keep the local 180 ms guard until comparable handling is tested. |
-| Projects and delegates | Project browsing and child summaries are goals | Stable project and parent IDs for filtering and drill-down. Distinguish forks, delegates and settled children. |
-| Radar, Return and Catch up | Shared attention covers pending work | Distinguish blocked, failed, waiting and completed states. Keep run/request identity, acknowledgement, Away and restart history in the adapter. A full snapshot can miss transitions between polls. |
-| PR board | No PR model specified | Keep cached checks, reviews, mergeability, deduplication and links in T3. |
-| Dial notes | No progress contract specified | Optional short activity text, fraction and turn identity. Clear on stop, interruption, expiry or reconnect. Hold the separate set_status proposal until ownership is clear. |
-| Questions | A pending form can attract attention and open its session | Keep MCP ask separate. Native T3 single-select answers need live request and option revalidation. Keep workflows, complex forms and permission decisions out of session activation. |
+The Board source tests exercise registration and replacement against the real
+registry, including privacy, malformed links, cycles, and snapshot limits.
 
-## Migration checks
+## Using the widgets
 
-1. Shadow the feed with presentation and activation disabled. Compare identities,
-   grouping, offline state and attention against the local companion. Exclude
-   credentials, transcript contents, question values and private navigation URLs.
-2. Test two providers with the same session ID, two T3 environments, a stale
-   revision, a reconnect with a new lease, reordered rows, identical images and
-   a press during a write. An expired binding must never open the new occupant.
-3. Enable one owner per control and one Base attention source. Avoid duplicate
-   Claude/Codex entries from hooks and T3. Keep host permission prompts in the host.
-4. Move basic keys first. Retain the dedicated T3 page until the richer views
-   and the inbox have independent parity tests.
+With the companion running, choose **Agent session** and enter `t3` as provider.
+Use **All** or **Attention**. Recent stays empty until the companion can verify visits.
+Enable navigation on an unbound key outside the dedicated T3 page. The daemon registers
+the board in process, ignores unchanged snapshots and drops the lease on disconnect
+or an environment change. Existing profiles and hook bindings are unchanged.
 
 The Linux simulator test
 `activation_survives_a_minimal_feed_but_tree_and_pr_views_need_more` compares

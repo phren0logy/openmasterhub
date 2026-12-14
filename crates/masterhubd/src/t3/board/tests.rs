@@ -324,3 +324,5 @@ fn activity_survives_restart_and_caps_bursts() {
     assert_eq!(log.changes.front().unwrap().0,8);
     assert_eq!(log.changes.back().unwrap().0,519);
 }
+
+mod source;

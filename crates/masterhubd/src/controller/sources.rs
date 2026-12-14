@@ -34,6 +34,8 @@ impl Filter {
 
 #[derive(Default)]
 pub(super) struct Sources {
+    #[cfg(target_os = "linux")]
+    board: Option<BoardLease>,
     pub(super) registry: Registry,
     pub(super) events: BTreeMap<Connection, SyncSender<Activation>>,
     pub(super) offsets: HashMap<Filter, usize>,
@@ -99,11 +101,69 @@ impl Controller {
             && event == "down"
             && let Some(display) = self.modules.get(serial).and_then(|m| m.source_displays.get(&target))
             && let Some((owner, activation)) = self.sources.registry.press(display, at)
-            && let Some(events) = self.sources.events.get(&owner)
         {
-            let _ = events.try_send(activation);
+            #[cfg(target_os = "linux")]
+            if owner == BOARD {
+                if let Some(link) = self.board.as_ref().and_then(|b| b.source_link(&activation.session_id)) {
+                    let _ = crate::claude::open_link(&link);
+                }
+                return true;
+            }
+            if let Some(events) = self.sources.events.get(&owner) {
+                let _ = events.try_send(activation);
+            }
         }
         navigate
+    }
+}
+
+// IPC assigns positive connection IDs. The in-process board owns zero.
+#[cfg(target_os = "linux")]
+const BOARD: Connection = Connection(0);
+
+#[cfg(target_os = "linux")]
+struct BoardLease {
+    instance: String,
+    lease: u64,
+    revision: u64,
+    rows: Vec<masterhub_sessions::Session>,
+}
+
+#[cfg(target_os = "linux")]
+impl Controller {
+    pub(super) fn sync_board_source(&mut self) {
+        use masterhub_sessions::{Accepted, Method, VERSION};
+        let next = self.board.as_ref().and_then(|b| b.source());
+        if self.sources.board.as_ref().is_some_and(|b| next.as_ref().is_none_or(|(id, _)| *id != b.instance)) {
+            self.sources.registry.disconnect(BOARD);
+            self.sources.board = None;
+            self.refresh_sources();
+        }
+        let Some((instance, rows)) = next else { return };
+        if self.sources.board.is_none() {
+            let register = Method::RegisterSessionSource {
+                version: VERSION,
+                provider: "t3".into(),
+                instance: instance.clone(),
+                label: "T3 Code".into(),
+            };
+            let Ok(Accepted::Registered { lease, .. }) = self.sources.registry.apply(BOARD, register) else { return };
+            self.sources.board = Some(BoardLease { instance, lease, revision: 0, rows: Vec::new() });
+        }
+        let Some(b) = self.sources.board.as_mut() else { return };
+        if b.revision > 0 && rows == b.rows {
+            return;
+        }
+        let replace =
+            Method::ReplaceSessions { lease: b.lease, revision: b.revision + 1, sessions: rows.clone(), visits: Vec::new() };
+        if self.sources.registry.apply(BOARD, replace).is_ok() {
+            b.revision += 1;
+            b.rows = rows;
+        } else {
+            self.sources.registry.disconnect(BOARD);
+            self.sources.board = None;
+        }
+        self.refresh_sources();
     }
 }
 
@@ -216,5 +276,28 @@ widget = { kind = "agent_session", provider = "opencode", navigate = true }
             let text = format!("{CONFIG}\n{extra} = {{ page = \"next\" }}");
             assert!(Config::parse(&text, std::path::Path::new(".")).unwrap_err().to_string().contains("agent_session"));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn board_and_opencode_share_ids_without_sharing_visits_or_leases() {
+        use crate::t3::board::Feed;
+        let mut c = controller(CONFIG);
+        let _client = publish(&mut c, "one", Connection(1));
+        let data = serde_json::json!({"schemaVersion":2,"projects":[{"id":"p","title":"Sample"}],
+            "threads":[{"id":"s1","title":"Test","projectId":"p","status":"running"}]});
+        let update = |c: &mut Controller, env| c.handle(Msg::T3Board(Feed::parse(&data, env, 0)));
+        update(&mut c, "env");
+        let lease = c.sources.board.as_ref().unwrap().lease;
+        assert_eq!(c.sources.registry.rows().filter(|r| r.session.id == "s1").count(), 2);
+        assert_eq!(c.sources.registry.recent()[0].provider, "opencode");
+        assert_eq!(c.board.as_ref().unwrap().source_link("s1").unwrap(), "t3code://threads/env/s1");
+        update(&mut c, "env");
+        assert_eq!(c.sources.board.as_ref().unwrap().revision, 1);
+        update(&mut c, "other");
+        assert_ne!(c.sources.board.as_ref().unwrap().lease, lease);
+        c.handle(Msg::T3Board(None));
+        assert!(c.sources.registry.rows().all(|r| r.provider == "opencode"));
+        assert_eq!(c.shown_status, Some(Status::Attention));
     }
 }

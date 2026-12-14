@@ -9,6 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 pub const PAGE: &str = "T3";
+mod source;
 #[cfg(test)]
 mod tests;
 const BLUE: Rgb = Rgb::new(122, 162, 247);
@@ -104,6 +105,8 @@ fn pr_state(snapshot: &Value) -> (State, String, String) {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Feed {
+    #[serde(default)]
+    environment: Option<String>,
     projects: BTreeMap<String, String>,
     entries: Vec<Entry>,
 }
@@ -223,7 +226,7 @@ impl Feed {
         });
         entries.extend(pulls.into_values().filter_map(|(_, entry)| entry));
         entries.sort_by_key(|entry| (entry.settled, entry.state, std::cmp::Reverse(entry.time)));
-        Some(Self { projects, entries })
+        Some(Self { environment: Some(env.into()), projects, entries })
     }
 }
 

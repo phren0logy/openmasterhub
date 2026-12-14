@@ -538,6 +538,7 @@ impl Controller {
                 let path = self.state_path.as_ref().map(|path| path.with_file_name("t3-history.json"));
                 let board = self.board.get_or_insert_with(|| crate::t3::board::Board::new(path.as_deref()));
                 board.update(feed, path.as_deref());
+                self.sync_board_source();
                 if self.board_active() {
                     self.refresh_all();
                 }
