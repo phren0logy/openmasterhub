@@ -290,6 +290,19 @@ bind `masterhubd ctl setup NAME|next|prev`, `masterhubd ctl profile NAME|next|pr
 (`[app.feedback] toast = true`, or Settings › Feedback); on Wayland it needs `gtk-layer-shell` and
 a compositor with `wlr-layer-shell` (Hyprland, Sway, KDE; not GNOME).
 
+### Blank the hub after inactivity (optional)
+
+Set `MASTERHUB_IDLE_SECONDS=3600` in the daemon environment and restart
+the service to blank the keypad, dial and LEDs after one hour without hub
+input. Unset it or use `0` to disable this timer. Desktop activity, widget
+updates, live claims and reconnects do not restart the timer.
+
+Press a key or move a hub control to wake. The first gesture, including
+the button release or continuous rotation, is swallowed before bindings
+or live clients see it. Pause briefly (250 ms) before the next action.
+Monitor sleep can still blank the hub earlier and waking the monitors
+restarts the timer.
+
 ### Follow monitor power on Hyprland (optional)
 
 Turn on **Sleep with monitors** under **Backlight and orientation**, or

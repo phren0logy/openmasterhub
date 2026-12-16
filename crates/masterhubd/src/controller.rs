@@ -395,7 +395,7 @@ impl Controller {
             timer_due: None,
             swallow_dial_up: false,
             paused: false,
-            power: power::Power::default(),
+            power: power::Power::from_env(),
             setup_blink: None,
             identify: None,
             preview: None,
@@ -1328,6 +1328,7 @@ impl Controller {
             self.dial_hold.as_ref().filter(|h| !h.fired).map(|h| h.since + self.long_press()),
             self.key_holds.iter().filter(|h| !h.fired).map(|h| h.since + self.long_press()).min(),
             self.setup_blink.map(|b| b.2),
+            self.power.deadline,
             self.timer_due,
             self.identify.as_ref().map(|i| i.due),
         ]
@@ -1337,6 +1338,7 @@ impl Controller {
     }
 
     fn advance_timers(&mut self, now: Instant) {
+        self.check_idle(now);
         #[cfg(target_os = "linux")]
         if let Some(link) = self.board.as_mut().and_then(|board| board.take_preview(now))
             && self.board_active() && !self.paused && !self.power.asleep() && self.picker.is_none()
@@ -2464,7 +2466,7 @@ impl Controller {
         for (control, index, event, value) in events {
             log::debug!("{control} {index} {event} {value:?}");
             let Some(target) = Control::of_input(control, index) else { continue };
-            if self.power.consume(serial, target, event, at, initial) {
+            if self.consume_wake(serial, target, event, at, initial) {
                 continue;
             }
             let claim = self.claims.owner(target);
