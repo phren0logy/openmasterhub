@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+script=$(realpath "$(dirname "$0")/check-upstream")
+for key in $(git rev-parse --local-env-vars); do unset "$key"; done
+fixture=$(mktemp -d /tmp/check-fixture.XXXXXXXX)
+trap 'rm -rf -- "$fixture"' EXIT
+cd "$fixture"
+export HOME="$fixture" GIT_CONFIG_NOSYSTEM=1 GIT_ALLOW_PROTOCOL=file
+git config --global user.name Fixture
+git config --global user.email fixture@example.invalid
+git init -qb main source
+echo start > source/shared
+git -C source add shared
+git -C source commit -qm initial
+git clone -qo upstream source fork
+cd fork
+mkdir tools
+cp "$script" tools/
+check=./tools/check-upstream
+"$check" | grep 'New upstream commits: 0'
+
+echo incoming > ../source/shared
+git -C ../source commit -qam incoming
+mkdir app
+echo local > app/local
+git add app
+git commit -qm local
+echo staged > app/local
+git add app/local
+echo dirty > app/local
+echo sentinel > .git/FETCH_HEAD
+snapshot() {
+    git show-ref
+    git symbolic-ref HEAD
+    sha256sum .git/index .git/FETCH_HEAD app/local shared
+    git worktree list
+}
+before=$(snapshot)
+"$check" > ../report
+grep 'New upstream commits: 1' ../report
+grep ' incoming' ../report
+grep 'Clean merge' ../report
+
+# Absolute stub directory survives the sandbox's change of working directory.
+mkdir ../bin
+cat > ../bin/npm <<'STUB'
+#!/bin/bash
+set -eu
+test -r /etc/resolv.conf
+test ! -e /dev/bus/usb
+test ! -e /run/user
+cd "$(git rev-parse --show-toplevel)"
+test "$(cat shared)" = incoming
+test "$(cat app/local)" = local
+echo "${0##*/} $*" >> calls
+if [[ $* == ci ]]; then echo "$PWD"; fi
+if [[ -f "${0%/*}/fail" ]]; then exit 17; fi
+if [[ $1 == test && ${0##*/} == cargo ]]; then cat calls; fi
+STUB
+chmod +x ../bin/npm
+cp ../bin/{npm,cargo}
+export PATH="$fixture/bin:/usr/bin:/bin"
+"$check" --full > ../full
+grep '^npm\|^cargo' ../full > ../actual
+diff -u ../actual - <<'EXPECTED'
+npm ci
+npm run check
+npm test
+npm run build
+cargo clippy --locked --workspace --all-targets -- -D warnings
+cargo test --locked --workspace
+EXPECTED
+test ! -e "$(grep '^/tmp/openmasterhub-check\.' ../full)"
+touch ../bin/fail
+status=0
+"$check" --full > ../failed || status=$?
+test "$status" = 17
+test ! -e "$(grep '^/tmp/openmasterhub-check\.' ../failed)"
+test "$before" = "$(snapshot)"
+
+echo conflicting > shared
+git commit -qam conflicting
+status=0
+"$check" --full > ../conflict 2>&1 || status=$?
+test "$status" = 2
+grep 'CONFLICT.*shared' ../conflict
+"$check" --base HEAD~1 | grep 'Clean merge'
+git remote remove upstream
+if "$check" > ../missing 2>&1; then exit 1; fi
+echo 'Fixture checks passed'

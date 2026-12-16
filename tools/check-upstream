@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+    echo "Usage: tools/check-upstream [--base REF] [--full]"
+}
+
+base=HEAD
+full=false
+while (($#)); do
+    case $1 in
+        --full) full=true ;;
+        --base) [[ $# -ge 2 && -n $2 ]] || { usage >&2; exit 1; }
+                base=$2; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; exit 1 ;;
+    esac
+    shift
+done
+
+# Never let an inherited index, object directory or worktree redirect scratch writes.
+for key in $(git rev-parse --local-env-vars); do unset "$key"; done
+export GIT_TERMINAL_PROMPT=0 GIT_NO_REPLACE_OBJECTS=1
+root=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
+cd "$root"
+tip=$(git rev-parse --verify --end-of-options "$base^{commit}")
+remote=$(git remote get-url upstream)
+if [[ $remote != /* && $remote != *:* ]]; then remote="$root/$remote"; fi
+format=$(git rev-parse --show-object-format)
+scratch=$(mktemp -d /tmp/openmasterhub-check.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM HUP
+
+cd "$scratch"
+git init -q --template= --object-format="$format" tree
+cd tree
+git config core.hooksPath /dev/null
+git config fetch.recurseSubmodules false
+git fetch -q --no-tags -- "$root" "$tip"
+git update-ref --no-deref HEAD "$tip"
+git fetch -q --no-tags -- "$remote" refs/heads/main
+upstream=$(git rev-parse --verify 'FETCH_HEAD^{commit}')
+echo "Base $base $tip"
+echo "Upstream/main $upstream"
+echo "New upstream commits: $(git rev-list --count "$tip..$upstream")"
+git --no-pager log --no-show-signature --format='%h %s' "$tip..$upstream"
+
+# merge-tree writes only Git objects. Its first output line is the result tree.
+if git merge-tree --write-tree "$tip" "$upstream" > ../merge; then
+    echo "Clean merge"
+else
+    status=$?
+    cat ../merge >&2
+    if ((status == 1)); then
+        echo "Merge conflicts detected" >&2
+        exit 2
+    fi
+    exit 1
+fi
+if ! $full; then exit 0; fi
+
+# Materialize only inside the sandbox. Keep dependency caches and outputs disposable.
+mkdir ../home ../tmp
+read -r tree < ../merge
+resolver=$(realpath /etc/resolv.conf)
+# shellcheck disable=SC2016 # The inner shell expands its own positional argument.
+bwrap --die-with-parent --unshare-pid --ro-bind / / --dev /dev --proc /proc \
+    --tmpfs /sys --tmpfs /run --ro-bind "$resolver" "$resolver" \
+    --bind "$scratch" "$scratch" --chdir "$PWD" \
+    --clearenv --setenv PATH "$PATH" --setenv HOME "$scratch/home" \
+    --setenv TMPDIR "$scratch/tmp" --setenv CI true \
+    /bin/bash -euc '
+        git read-tree --reset -u "$1"
+        (cd app && npm ci && npm run check && npm test && npm run build)
+        cargo clippy --locked --workspace --all-targets -- -D warnings
+        cargo test --locked --workspace
+    ' check "$tree"
+echo "Full checks passed"
