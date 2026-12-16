@@ -20,7 +20,11 @@ export type Action =
   | { sessions: 'next' | 'prev' } // scroll the Claude Code session keys a page
   | { obs: ObsAction } // OBS Studio over obs-websocket (capability `obs`)
   /** The media player; without `player`, the one playing (capability `media`). */
-  | { media: MediaCommand | { command: MediaCommand; player?: string } };
+  | { media: MediaCommand | { command: MediaCommand; player?: string } }
+  /** Run the timer called `name`, else the unnamed one (capability `timer`). */
+  | { timer: TimerCommand | { command: TimerCommand; name?: string } };
+
+export type TimerCommand = 'toggle' | 'reset';
 
 export type MediaCommand = 'playpause' | 'play' | 'pause' | 'stop' | 'next' | 'prev';
 
@@ -114,12 +118,16 @@ export type Widget = (
   | AgentSessionWidget
   | { kind: 'claude_session'; slot?: number }
   | { kind: 'obs'; show: ObsShow; name?: string }
+  /** Stopwatch, or with `duration` (seconds) a countdown (capability `timer`). */
+  | { kind: 'timer'; name?: string; duration?: number }
 ) & { refresh?: number };
 
 export type ImageFit = 'fit' | 'fill' | 'center';
 
 export interface Face {
   label?: string;
+  /** A built-in Lucide icon by name, shown when there is no image (capability `icons`). */
+  icon?: string;
   image?: string;
   background?: Color;
   text_color?: Color;
@@ -147,7 +155,12 @@ export interface KeyConfig extends Face, FaceState {
   index: number;
   press?: Action;
   release?: Action;
+  /** Capability `key_long_press`. With it, `press` and `release` run when the key comes up early. */
+  long_press?: Action;
 }
+
+/** `long_press_ms` when unset (as `LONG_PRESS_MS` in masterhub-core). */
+export const LONG_PRESS_MS = 600;
 
 export interface Page {
   name: string;
@@ -344,6 +357,8 @@ export interface Config {
   font?: string;
   backlight: Backlight;
   hyprland_dpms?: boolean;
+  /** How long `long_press` waits, ms (capability `key_long_press`). */
+  long_press_ms?: number;
   leds?: Leds;
   status?: StatusLeds;
   orientation?: Orientation;
@@ -424,6 +439,9 @@ export type Capability =
   | 'base'
   | 'hold'
   | 'long_press'
+  | 'key_long_press'
+  | 'timer'
+  | 'icons'
   | 'setup_action'
   | 'profile_cycle'
   | 'pin'
