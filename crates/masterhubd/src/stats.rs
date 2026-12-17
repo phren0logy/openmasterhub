@@ -15,6 +15,8 @@ use nvml_wrapper::enum_wrappers::device::TemperatureSensor;
 
 use crate::audio;
 
+#[cfg(any(windows, test))]
+mod lhm;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(windows)]
@@ -114,6 +116,7 @@ impl Stats {
             // The controller fills these in from its session list and its timers.
             Widget::ClaudeSession { .. } | Widget::AgentSession { .. } | Widget::Timer { .. } => return None,
             Widget::Obs { show, name } => crate::obs::live(*show, name.as_deref()),
+            Widget::HomeAssistant { entity } => crate::homeassistant::live(entity),
         })
     }
 

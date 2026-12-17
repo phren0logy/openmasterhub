@@ -267,6 +267,10 @@ parent processes and `~/.claude/sessions/`):
   to the attention colour, as for Claude's own questions. This needs the hooks in
   [Claude Code](CLAUDE_CODE.md#set-up), which set it back however the call ends. The dial
   shows the session's name above the question, which can be up to 300 characters.
+- Hardware answers need a working keypad and dial. Both the prompt and the choice
+  must finish displaying before a key can answer. The question consumes the release.
+  When either module is missing or unplugged, a client form can still take the answer.
+  If the form is also unavailable, the agent gets a request to ask in chat.
 - Questions appear in the order the service receives them.
   Each question reserves the whole top row and blanks unused keys so a queued question
   cannot show answers beside the current ones. Releasing the claim in the app cancels

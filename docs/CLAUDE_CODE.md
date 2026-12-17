@@ -174,7 +174,7 @@ files Claude Code keeps in `~/.claude/sessions/` (`$CLAUDE_CONFIG_DIR/sessions/`
 
 A `claude_session` widget on the dial shows the same session larger: a ring in its status
 colour, the mascot, its name, and a line on what it is doing. That line is the agent's own
-words when it said what it is doing with the MCP `set_status` tool ([MCP](MCP.md#agents-on-the-hub)),
+words when it said what it is doing with the MCP `set_status` tool ([MCP](MCP.md#session-progress)),
 else the tool it is running ("Edit render.rs", "Bash cargo test"). When the agent gave
 progress (3 of 5), the ring fills that far. The agent's line is cleared when its turn ends.
 

@@ -52,6 +52,7 @@ fn question(hub: &mut Controller, claim: u64, jpeg: Arc<Vec<u8>>) {
         name: "Agent question".into(),
         controls: Controls {
             keys: vec![5],
+            dial: true,
             ..Default::default()
         },
         apps: vec![],
@@ -64,6 +65,15 @@ fn question(hub: &mut Controller, claim: u64, jpeg: Arc<Vec<u8>>) {
         target: 5,
         jpeg,
     });
+}
+
+fn complete_prompt(hub: &mut Controller, claim: u64, at: Instant) {
+    let info = ModuleInfo { kind: ModuleKind::Dial, serial: "dial".into(), path: String::new(), usb_bus: None, usb_ports: None };
+    let (commands, _rx) = channel();
+    hub.handle(Msg::Connected { info, firmware: None, commands, needs_replug: false });
+    let jpeg = hub.modules["keys"].shown[&5].clone();
+    hub.handle(Msg::Frame { claim, target: TARGET_DIAL, jpeg });
+    hub.modules["dial"].bindings[&TARGET_DIAL].1.set(at).unwrap();
 }
 
 fn pending_write(rx: &Receiver<DeviceCmd>) -> Arc<OnceLock<Instant>> {
@@ -104,6 +114,7 @@ fn replug_replays_live_claim_but_requires_a_fresh_write() {
     let later = at + Duration::from_secs(1);
     assert!(!hub.binding_ready("keys", 5, "question/7", later));
     current.set(at).unwrap();
+    complete_prompt(&mut hub, 7, at);
     assert!(hub.binding_ready("keys", 5, "question/7", later));
 }
 
@@ -134,6 +145,7 @@ fn lost_claim_cannot_overwrite_or_arm_its_replacement() {
     let later = at + Duration::from_secs(1);
     assert!(!hub.binding_ready("keys", 5, "question/8", later));
     current.set(at).unwrap();
+    complete_prompt(&mut hub, 8, at);
     assert!(hub.binding_ready("keys", 5, "question/8", later));
     assert!(!hub.binding_ready("keys", 5, "question/7", later));
 }

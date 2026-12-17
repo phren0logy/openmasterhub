@@ -95,6 +95,8 @@ pub enum Msg {
     Backlight { claim: u64, level: Option<u8> },
     /// What OBS widgets show changed (see [`crate::obs`]).
     ObsChanged,
+    /// A watched Home Assistant entity or the connection changed (see [`crate::homeassistant`]).
+    HaChanged,
     /// An action from a client (`run_action`).
     RunAction { action: Action, value: Option<u8> },
     Frame { claim: u64, target: u8, jpeg: Arc<Vec<u8>> },
@@ -125,6 +127,8 @@ struct Module {
     faders: Option<[u8; 5]>,
     /// What each display target currently shows.
     shown: HashMap<u8, Arc<Vec<u8>>>,
+    // Physical targets held across claim changes. Dropped with the module on disconnect.
+    question_down: std::collections::HashSet<u8>,
     // Dynamic controls wait for the matching image transfer. Coalesced frames never arm it.
     bindings: HashMap<u8, (String, Arc<std::sync::OnceLock<Instant>>)>,
     source_displays: HashMap<u8, masterhub_sessions::Display>,
@@ -395,7 +399,7 @@ impl Controller {
             timer_due: None,
             swallow_dial_up: false,
             paused: false,
-            power: power::Power::from_env(),
+            power: power::Power::default(),
             setup_blink: None,
             identify: None,
             preview: None,
@@ -403,7 +407,9 @@ impl Controller {
             watched: Vec::new(),
             conditions: HashMap::new(),
         };
+        c.configure_idle();
         crate::obs::configure(&c.config.obs, c.config.uses_obs());
+        crate::homeassistant::configure(&c.config.homeassistant, c.config.uses_homeassistant(), c.config.ha_entities());
         // Nothing focused yet: the fallback (the first profile of a legacy config), or the
         // manual setup's choice.
         if let Some((name, reason)) = c.engine.decide(&c.config, None) {
@@ -475,6 +481,7 @@ impl Controller {
                         knob_buttons: KeyTracker::default(),
                         faders: None,
                         shown: HashMap::new(),
+                        question_down: Default::default(),
                         bindings: HashMap::new(),
                         source_displays: HashMap::new(),
                         placement: None,
@@ -615,7 +622,7 @@ impl Controller {
                 if r.note == note {
                     return;
                 }
-                log::debug!("note {source}: {note:?}");
+                log::debug!("session note changed for {source}");
                 r.note = note;
                 self.refresh_sessions();
                 self.publish_sessions();
@@ -662,6 +669,17 @@ impl Controller {
                 for w in self.visible_widgets() {
                     if let Widget::Obs { show, name } = &w {
                         let live = crate::obs::live(*show, name.as_deref());
+                        self.live.insert(w, live);
+                    }
+                }
+                self.refresh_all();
+                self.flush_displays();
+            }
+            Msg::HaChanged => {
+                crate::conditions::poke();
+                for w in self.visible_widgets() {
+                    if let Widget::HomeAssistant { entity } = &w {
+                        let live = crate::homeassistant::live(entity);
                         self.live.insert(w, live);
                     }
                 }
@@ -870,8 +888,10 @@ impl Controller {
         let mut old_setup = self.engine.active(&self.config).name;
         let old_setups: Vec<String> = self.config.effective_setups().into_iter().map(|s| s.name).collect();
         crate::obs::configure(&config.obs, config.uses_obs());
+        crate::homeassistant::configure(&config.homeassistant, config.uses_homeassistant(), config.ha_entities());
         self.config = config;
         self.sources.offsets.clear();
+        self.configure_idle();
         // The active setup renamed (same place, a name that is new): keep it active.
         let new_setups: Vec<String> = self.config.effective_setups().into_iter().map(|s| s.name).collect();
         if !new_setups.contains(&old_setup)
@@ -1517,6 +1537,7 @@ impl Controller {
             | Action::Obs(_)
             | Action::Media(_)
             | Action::Timer(_) => return false,
+            | Action::HomeAssistant(_) => return false,
         }
         self.anims.clear();
         self.refresh_all();
@@ -2471,11 +2492,19 @@ impl Controller {
             }
             let claim = self.claims.owner(target);
             let ctl = if control == "dial" { TARGET_DIAL } else { index };
-            if event == "down" && matches!(control, "key" | "dial")
-                && let Some(id) = claim.and_then(|owner| self.question_binding(owner))
-                && !self.binding_ready(serial, ctl, &id, at)
-            {
-                continue;
+            if matches!(control, "key" | "dial") {
+                let hw = if ctl == TARGET_DIAL { ctl } else { self.key_of(serial, ctl) };
+                let module = self.modules.get_mut(serial).unwrap();
+                if event == "up" && module.question_down.remove(&hw) {
+                    continue;
+                }
+                if event == "down" && let Some(id) = claim.and_then(|owner| self.question_binding(owner)) {
+                    // Even a press rejected during transfer owns its matching release.
+                    self.modules.get_mut(serial).unwrap().question_down.insert(hw);
+                    if !self.binding_ready(serial, ctl, &id, at) {
+                        continue;
+                    }
+                }
             }
             let msg = InputMsg {
                 serial: serial.to_owned(),
@@ -2586,20 +2615,6 @@ impl Controller {
             return ctl == TARGET_DIAL;
         };
         self.binding_ready(serial, ctl, &id, at)
-    }
-
-    fn question_binding(&self, owner: u64) -> Option<String> {
-        let claim = self.claims.get(owner)?;
-        crate::mcp::ask::is_question(&claim.name, claim.program.as_deref()).then(|| format!("question/{owner}"))
-    }
-
-    fn binding_ready(&self, serial: &str, ctl: u8, id: &str, at: Instant) -> bool {
-        let hw = if ctl == TARGET_DIAL { ctl } else { self.key_of(serial, ctl) };
-        // Compare the worker's input timestamp, even if the controller was busy
-        // rendering for long enough that a queued press looks fresh at dispatch.
-        self.modules[serial].bindings.get(&hw).is_some_and(|(shown, written)| {
-            shown == id && written.get().is_some_and(|time| at.saturating_duration_since(*time) >= Duration::from_millis(180))
-        })
     }
 
     #[cfg(target_os = "linux")]
@@ -2721,6 +2736,22 @@ impl Controller {
     }
 
     /// The action bound to an input of module `serial` in the active profile.
+    fn question_binding(&self, owner: u64) -> Option<String> {
+        let claim = self.claims.get(owner)?;
+        crate::mcp::ask::is_question(&claim.name, claim.program.as_deref()).then(|| format!("question/{owner}"))
+    }
+
+    fn binding_ready(&self, serial: &str, ctl: u8, id: &str, at: Instant) -> bool {
+        let hw = if ctl == TARGET_DIAL { ctl } else { self.key_of(serial, ctl) };
+        // Compare the worker's input timestamp, even if the controller was busy
+        // rendering for long enough that a queued press looks fresh at dispatch.
+        let ready = |module: &Module, target| !module.needs_replug && module.bindings.get(&target).is_some_and(|(shown, written)| {
+            shown == id && written.get().is_some_and(|time| at.saturating_duration_since(*time) >= Duration::from_millis(180))
+        });
+        ready(&self.modules[serial], hw) && (ctl == TARGET_DIAL || !id.starts_with("question/") || self.modules.values()
+            .any(|m| m.info.kind == ModuleKind::Dial && ready(m, TARGET_DIAL)))
+    }
+
     fn binding(&self, serial: &str, control: &str, index: u8, event: &str) -> Option<Action> {
         let p = self.profile_name()?;
         let lane = self.lane(serial);
@@ -2956,11 +2987,9 @@ impl Reporter {
     /// Ready ends the turn on every path (hook, session file, timeout), and with it what the
     /// agent said it was doing.
     fn set(&mut self, status: Status, seq: &mut u64) -> bool {
-        if status == Status::Ready {
-            self.note = None;
-        }
+        let cleared = status == Status::Ready && self.note.take().is_some();
         if self.status == status {
-            return false;
+            return cleared;
         }
         self.status = status;
         self.changed = *seq;
@@ -3433,6 +3462,42 @@ press = { page = "One" }
     }
 
     #[test]
+    fn agent_notes_clear_at_turn_end() {
+        use masterhub_core::ipc::SessionNote;
+        let mut c = controller("[[profile]]\nname = \"A\"\n");
+        let status = |c: &mut Controller, s: Status| {
+            c.handle(Msg::SetStatus { source: "claude:a".into(), status: Some(s), pid: None, background: false, detail: None })
+        };
+        let note = |c: &Controller| c.snapshot.lock().unwrap().sessions.first().and_then(|s| s.note.clone());
+        // A note for a session the service does not know is dropped.
+        c.handle(Msg::SetNote { source: "claude:a".into(), note: Some(SessionNote { text: "x".into(), ..Default::default() }) });
+        assert!(c.statuses.is_empty());
+        status(&mut c, Status::Working);
+        let fixing = SessionNote { text: "Fixing the tilt test".into(), done: Some(1), total: Some(3) };
+        c.handle(Msg::SetNote { source: "claude:a".into(), note: Some(fixing.clone()) });
+        assert_eq!(note(&c), Some(fixing.clone()));
+        // Tool calls and questions keep it; the end of the turn clears it.
+        status(&mut c, Status::Working);
+        status(&mut c, Status::Attention);
+        assert_eq!(note(&c), Some(fixing));
+        status(&mut c, Status::Ready);
+        assert_eq!(note(&c), None);
+        // A late note must also disappear on a repeated Ready event.
+        let r = c.statuses.get_mut("claude:a").unwrap();
+        r.note = Some(SessionNote::default());
+        assert!(r.set(Status::Ready, &mut 0));
+        assert!(!r.set(Status::Ready, &mut 0));
+        assert!(r.note.is_none());
+        // Ready without a hook (the session file went idle, or a timeout) ends the turn too.
+        c.handle(Msg::SetNote { source: "claude:a".into(), note: Some(SessionNote { text: "x".into(), ..Default::default() }) });
+        let r = c.statuses.get_mut("claude:a").unwrap();
+        r.set(Status::Working, &mut 0);
+        assert!(r.note.is_some());
+        r.set(Status::Ready, &mut 0);
+        assert!(r.note.is_none());
+    }
+
+    #[test]
     fn session_pages() {
         // 13 keys a page.
         assert_eq!(page_start(0, 30, 13), 0);
@@ -3551,9 +3616,11 @@ cw = { volume = "+2" }
             controls: Controls { keys: vec![2], dial: true, ..Default::default() },
             apps: vec![], priority: 100, pid: None, program: Some("OpenMasterHUB MCP".into()) });
         assert!(!hub.binding_ready("keys", 2, "question/17", Instant::now()));
+        hub.handle(Msg::Frame { claim: 17, target: TARGET_DIAL, jpeg: pixels.clone() });
         hub.handle(Msg::Frame { claim: 17, target: 2, jpeg: pixels });
         let at = Instant::now();
         hub.modules["keys"].bindings[&2].1.set(at).unwrap();
+        hub.modules["dial"].bindings[&TARGET_DIAL].1.set(at).unwrap();
         assert!(!hub.binding_ready("keys", 2, "question/17", at));
         assert!(hub.binding_ready("keys", 2, "question/17", at + Duration::from_secs(1)));
         assert!(!hub.binding_ready("keys", 2, "question/18", at + Duration::from_secs(1)));
@@ -3871,6 +3938,102 @@ dial = { press = { page = "next" } }
         // A previous profile that no longer exists is skipped.
         assert_eq!(back_target(5, Some(9), 5, 6), Some(0));
         assert_eq!(back_target(0, None, 0, 1), None);
+    }
+
+    #[test]
+    fn question_owns_key_and_dial_releases_across_cancellation_and_replacement() {
+        let mut hub = controller(r#"
+[[profile]]
+name="Desk"
+dial={release={page="next"}}
+[[profile.page]]
+name="Main"
+[[profile.page.key]]
+index=2
+release={page="next"}
+[[profile.page]]
+name="Other"
+"#);
+        let connect = |hub: &mut Controller, name: &str, kind| {
+            let info = ModuleInfo { kind, serial: name.into(), path: String::new(), usb_bus: None, usb_ports: None };
+            hub.handle(Msg::Connected { info, firmware: None, commands: std::sync::mpsc::channel().0, needs_replug: false });
+        };
+        connect(&mut hub, "keys", ModuleKind::Keypad);
+        connect(&mut hub, "dial", ModuleKind::Dial);
+        let claim = |hub: &mut Controller, claim| hub.handle(Msg::Claim {
+            claim, name: "Agent question".into(), controls: Controls { keys: vec![2], dial: true, ..Default::default() },
+            apps: vec![], priority: 100, pid: None, program: Some("OpenMasterHUB MCP".into()),
+        });
+        let start = Instant::now();
+        let at = start + Duration::from_secs(1);
+        let input = |hub: &mut Controller, pressed| {
+            hub.input("keys", InputReport::Keys(std::array::from_fn(|i| pressed && i == 2)), at);
+            hub.input("dial", InputReport::DialButton { pressed }, at);
+        };
+        claim(&mut hub, 17);
+        for (serial, target) in [("keys", 2), ("dial", TARGET_DIAL)] {
+            let jpeg = hub.modules[serial].shown[&target].clone();
+            hub.handle(Msg::Frame { claim: 17, target, jpeg });
+            hub.modules[serial].bindings[&target].1.set(start).unwrap();
+        }
+        input(&mut hub, true);
+        hub.handle(Msg::Release { claim: 17 });
+        input(&mut hub, false);
+        assert_eq!(hub.page, 0);
+
+        // Cancel before the frames arrive. Neither the successor nor the profile gets an up.
+        claim(&mut hub, 18);
+        input(&mut hub, true);
+        hub.handle(Msg::Release { claim: 18 });
+        claim(&mut hub, 19);
+        hub.input("keys", InputReport::Keys([false; KEY_COUNT]), at);
+        assert!(hub.modules["keys"].question_down.is_empty());
+        hub.handle(Msg::Release { claim: 19 });
+        hub.input("dial", InputReport::DialButton { pressed: false }, at);
+        assert_eq!(hub.page, 0);
+
+        claim(&mut hub, 20);
+        input(&mut hub, true);
+        hub.handle(Msg::Disconnected { serial: "keys".into() });
+        hub.handle(Msg::Disconnected { serial: "dial".into() });
+        hub.handle(Msg::Release { claim: 20 });
+        connect(&mut hub, "keys", ModuleKind::Keypad);
+        connect(&mut hub, "dial", ModuleKind::Dial);
+        assert!(hub.modules["keys"].question_down.is_empty() && hub.modules["dial"].question_down.is_empty());
+        hub.input("keys", InputReport::Keys(std::array::from_fn(|i| i == 2)), at);
+        hub.input("keys", InputReport::Keys([false; KEY_COUNT]), at);
+        assert_eq!(hub.page, 1);
+    }
+
+    #[test]
+    fn question_waits_for_its_own_image_even_when_choices_match() {
+        let mut hub = controller("[[profile]]\nname='Desk'\n[[profile.page]]\nname='Main'");
+        let info = ModuleInfo { kind: ModuleKind::Keypad, serial: "keys".into(), path: String::new(), usb_bus: None, usb_ports: None };
+        let (commands, _rx) = std::sync::mpsc::channel();
+        hub.handle(Msg::Connected { info, firmware: None, commands, needs_replug: false });
+        let info = ModuleInfo { kind: ModuleKind::Dial, serial: "dial".into(), path: String::new(), usb_bus: None, usb_ports: None };
+        hub.handle(Msg::Connected { info, firmware: None, commands: std::sync::mpsc::channel().0, needs_replug: false });
+        let pixels = hub.modules["keys"].shown[&2].clone();
+        for claim in [17, 18] {
+            hub.handle(Msg::Claim { claim, name: "Agent question".into(),
+                controls: Controls { keys: vec![2], dial: true, ..Default::default() },
+                apps: vec![], priority: 100, pid: None, program: Some("OpenMasterHUB MCP".into()) });
+            let id = hub.question_binding(claim).unwrap();
+            assert!(!hub.binding_ready("keys", 2, &id, Instant::now()));
+            hub.handle(Msg::Frame { claim, target: 2, jpeg: pixels.clone() });
+            hub.handle(Msg::Frame { claim, target: TARGET_DIAL, jpeg: pixels.clone() });
+            let at = Instant::now();
+            assert!(!hub.binding_ready("keys", 2, &id, at));
+            hub.modules["keys"].bindings[&2].1.set(at).unwrap();
+            assert!(!hub.binding_ready("keys", 2, &id, at));
+            let later = at + Duration::from_secs(1);
+            assert!(!hub.binding_ready("keys", 2, &id, later));
+            hub.modules["dial"].bindings[&TARGET_DIAL].1.set(later).unwrap();
+            assert!(!hub.binding_ready("keys", 2, &id, later));
+            assert!(hub.binding_ready("keys", 2, &id, later + Duration::from_millis(180)));
+            hub.handle(Msg::Release { claim });
+            assert!(!hub.binding_ready("keys", 2, &id, at + Duration::from_secs(1)));
+        }
     }
 
     #[test]

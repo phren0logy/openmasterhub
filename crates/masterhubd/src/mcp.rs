@@ -87,8 +87,7 @@ impl Calls {
 const OWN_ID: &str = "openmasterhub-";
 
 impl Service {
-    /// Write a message to the agent. Called on the main loop's thread, whose stdout lock is
-    /// reentrant.
+    /// Serialize one message at a time, including pings from the reader.
     fn send(&self, msg: &Value) {
         let mut out = std::io::stdout().lock();
         let mut line = serde_json::to_vec(msg).unwrap_or_default();
@@ -208,7 +207,7 @@ impl Hub for Service {
                         break Ok(answer);
                     }
                     if !pending.get() {
-                        break Err(e);
+                        break Ok(ask::Answer::Unavailable);
                     }
                     if std::time::Instant::now() >= tick {
                         waiting();
@@ -216,6 +215,10 @@ impl Hub for Service {
                     }
                     std::thread::sleep(std::time::Duration::from_millis(200));
                 }
+            }
+            Err(e) => {
+                log::warn!("ask: {e:#}; no client form available");
+                Ok(ask::Answer::Unavailable)
             }
             r => r,
         };
@@ -245,11 +248,18 @@ pub fn run() -> Result<()> {
     // reaches an `ask` that waits.
     let (tx, rx) = std::sync::mpsc::channel::<String>();
     let reader = calls.clone();
+    let responder = Service { calls: calls.clone() };
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
             let Ok(line) = line else { break };
             if let Ok(msg) = serde_json::from_str::<Value>(&line) {
                 let method = msg.get("method").and_then(Value::as_str);
+                if method == Some("ping") {
+                    if let Some(id) = msg.get("id") {
+                        responder.send(&reply(id.clone(), json!({})));
+                    }
+                    continue;
+                }
                 if method == Some("notifications/cancelled")
                     && let Some(id) = msg.pointer("/params/requestId")
                 {
@@ -280,7 +290,6 @@ pub fn run() -> Result<()> {
         }
         reader.lock().unwrap().closed = true;
     });
-    let mut out = std::io::stdout().lock();
     for line in rx {
         if line.trim().is_empty() {
             continue;
@@ -304,6 +313,7 @@ pub fn run() -> Result<()> {
         if let Some(reply) = reply.filter(|_| !cancelled) {
             let mut text = serde_json::to_vec(&reply)?;
             text.push(b'\n');
+            let mut out = std::io::stdout().lock();
             out.write_all(&text)?;
             out.flush()?;
         }
@@ -522,6 +532,8 @@ pub(crate) mod tests {
         assert!(ok["content"][0]["text"].as_str().unwrap().contains("\"Yes\""));
         for bad in [
             json!({"question": "Q", "choices": []}),
+            json!({"question": "Q", "choices": ["Same", " Same "]}),
+            json!({"question": "x".repeat(301), "choices": ["Yes"]}),
             json!({"question": "Q", "choices": ["1", "2", "3", "4", "5", "6"]}),
             json!({"question": " ", "choices": ["A"]}),
             json!({"question": "Q", "choices": [""]}),

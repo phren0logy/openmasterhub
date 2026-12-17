@@ -319,12 +319,12 @@ const TOOLS: &[Tool] = &[
     Tool {
         name: "ask",
         title: "Ask the user on the keys",
-        description: "Show a question on the dial and 1 to 5 choices on the top row of keys, in front of everything, and wait until the user presses one. Use it whenever you need the user to pick from a short fixed set of options. Keep labels short (about 10 characters, a key is 72 px). If your client shows forms, the same question appears there too and the first answer wins, so the user can answer from wherever they are. It waits as long as it takes, with no timeout of its own. Returns the chosen label, or says the user chose to answer in the chat instead (press the dial or decline the form). Long T3 questions open their thread automatically. Turn the dial to open it again while keeping the keys active. The keys go back to the profile as soon as it returns or the call is cancelled.",
+        description: "Show a question on the dial and 1 to 5 choices on the top row of keys, in front of everything, and wait until the user presses one. Use it whenever you need the user to pick from a short fixed set of options. Keep labels short (about 10 characters, a key is 72 px). If your client shows forms, the same question appears there too and the first answer wins, so the user can answer from wherever they are. If neither hardware nor a client form is available, ask in chat. Returns the chosen label, or says the user chose to answer in the chat instead (press the dial or decline the form). Long T3 questions open their thread automatically. Turn the dial to open it again while keeping the keys active. The keys go back to the profile as soon as it returns or the call is cancelled.",
         kind: Kind::Live,
         params: || {
             (
                 json!({
-                    "question": { "type": "string", "description": "Short question, shown on the round dial screen" },
+                    "question": { "type": "string", "maxLength": super::ask::MAX_QUESTION, "description": "Short question, shown on the round dial screen" },
                     "codex_thread_id": codex_thread_param(),
                     "choices": {
                         "type": "array", "minItems": 1, "maxItems": 5,
@@ -884,6 +884,7 @@ fn ask(hub: &dyn Hub, a: &Args) -> Result<Value> {
     }
     Ok(match answer? {
         Answer::Chose(label) => json!({ "answer": label }),
+        Answer::Unavailable => json!({"answer":null,"reason":"Ask in chat instead. No answer surface available."}),
         Answer::Dismissed => json!({ "answer": null, "reason": "the user chose to answer in the chat instead; ask there" }),
         Answer::Cancelled => json!({ "answer": null, "reason": "cancelled" }),
     })
@@ -1090,7 +1091,7 @@ fn face_and(actions: &[(&str, Value)]) -> Map<String, Value> {
             "type": "object",
             "description": "Live data drawn on the face",
             "properties": {
-                "kind": { "type": "string", "enum": ["clock", "cpu_usage", "cpu_temp", "ram_usage", "gpu_usage", "gpu_temp", "volume", "now_playing", "claude_session", "agent_session", "obs", "timer"] },
+                "kind": { "type": "string", "enum": ["clock", "cpu_usage", "cpu_temp", "ram_usage", "gpu_usage", "gpu_temp", "volume", "now_playing", "claude_session", "agent_session", "obs", "timer", "homeassistant"] },
                 "format": { "type": "string", "description": "clock: strftime format, default %H:%M" },
                 "slot": { "type": "integer", "minimum": 0, "maximum": 255, "description": "Session slot, 0 = first" },
                 "provider": { "type": "string" },
@@ -1100,6 +1101,7 @@ fn face_and(actions: &[(&str, Value)]) -> Map<String, Value> {
                 "show": { "type": "string", "enum": ["scene", "record", "stream", "replay", "virtualcam", "mute"], "description": "obs: what to show; lit while on. scene: the program scene, or with name lit while that scene is live" },
                 "name": { "type": "string", "description": "obs: a scene (show = scene) or an audio input (show = mute); timer: which timer" },
                 "duration": { "type": "integer", "minimum": 1, "maximum": 359999, "description": "timer: countdown seconds; without it a stopwatch" },
+                "entity": { "type": "string", "description": "homeassistant: an entity id, e.g. light.desk or sensor.outside_temperature; lit while on, a sensor shows its value" },
                 "refresh": { "type": "integer", "minimum": 1, "description": "Seconds between updates" },
             },
             "required": ["kind"],
@@ -1125,11 +1127,11 @@ fn face_and(actions: &[(&str, Value)]) -> Map<String, Value> {
     m
 }
 
-/// A `when` condition: exactly one of `muted`, `obs`, `command`.
+/// A `when` condition: exactly one of `muted`, `obs`, `homeassistant`, `command`.
 fn condition() -> Value {
     json!({
         "type": "object",
-        "description": "When the active face applies: exactly one of muted, obs, command",
+        "description": "When the active face applies: exactly one of muted, obs, homeassistant, command",
         "properties": {
             "muted": {
                 "type": "object",
@@ -1150,6 +1152,16 @@ fn condition() -> Value {
                     "name": { "type": "string", "description": "A scene (show = scene) or an audio input (show = mute, required)" },
                 },
                 "required": ["show"],
+                "additionalProperties": false,
+            },
+            "homeassistant": {
+                "type": "object",
+                "description": "While a Home Assistant entity is in state, or without state, while it is on (on, open, playing, home, ...)",
+                "properties": {
+                    "entity": { "type": "string", "description": "Entity id, e.g. light.desk" },
+                    "state": { "type": "string", "description": "e.g. armed_away; case-insensitive" },
+                },
+                "required": ["entity"],
                 "additionalProperties": false,
             },
             "command": { "type": "string", "description": "Shell command, checked every 2 s; on while it exits with 0" },
@@ -1181,7 +1193,7 @@ fn action() -> Value {
     };
     json!({
         "type": "object",
-        "description": "Exactly one key. keys: a combo; cmd: a shell command; page/folder/back: keypad navigation; profile/setup: switch (a name or next/prev/pick); pin: hybrid setups; volume/mute: audio; session/sessions: Claude Code session keys; obs: OBS Studio over its WebSocket server ([obs] url/password in the config); media: the media player (MPRIS on Linux, no playerctl needed).",
+        "description": "Exactly one key. keys: a combo; cmd: a shell command; page/folder/back: keypad navigation; profile/setup: switch (a name or next/prev/pick); pin: hybrid setups; volume/mute: audio; session/sessions: Claude Code session keys; obs: OBS Studio over its WebSocket server ([obs] url/password in the config); media: the media player (MPRIS on Linux, no playerctl needed); homeassistant: Home Assistant over its websocket API ([homeassistant] url/token in the config).",
         "minProperties": 1,
         "maxProperties": 1,
         "properties": {
@@ -1221,6 +1233,7 @@ fn action() -> Value {
                     { "type": "object", "properties": { "command": { "type": "string", "enum": MEDIA_COMMANDS }, "player": { "type": "string", "description": "Player name, e.g. \"spotify\", \"firefox\", or a display name such as \"Mozilla Firefox\"; * wildcards; Linux only" } }, "required": ["command"], "additionalProperties": false },
                 ],
             },
+            "homeassistant": ha_action(),
         },
         "additionalProperties": false,
     })
@@ -1248,6 +1261,41 @@ fn obs_action() -> Value {
             "volume": { "type": "object", "properties": { "input": { "type": "string" }, "level": { "type": "string", "description": "\"+2\"/\"-2\", \"40\" or \"{value}\" (as OBS's mixer slider)" } }, "required": ["input", "level"], "additionalProperties": false },
             "source": { "type": "object", "description": "Show or hide a source", "properties": { "name": { "type": "string" }, "scene": { "type": "string", "description": "Default: the program scene" }, "state": state }, "required": ["name"], "additionalProperties": false },
             "hotkey": { "type": "string", "description": "OBS hotkey name, e.g. OBSBasic.Screenshot" },
+        },
+        "additionalProperties": false,
+    })
+}
+
+/// A `homeassistant` action: exactly one key.
+fn ha_action() -> Value {
+    let entity = json!({ "type": "string", "description": "Entity id, e.g. light.desk" });
+    let level = |what: &str| {
+        json!({ "type": "object", "description": what, "properties": { "entity": entity.clone(), "level": { "type": "string", "description": "\"+10\"/\"-10\" step by points, \"40\" sets, \"{value}\" follows a fader" } }, "required": ["entity", "level"], "additionalProperties": false })
+    };
+    json!({
+        "type": "object",
+        "description": "Exactly one key, e.g. {\"toggle\": \"light.desk\"}, {\"turn_on\": \"scene.movie\"}, {\"brightness\": {\"entity\": \"light.desk\", \"level\": \"+10\"}}",
+        "minProperties": 1,
+        "maxProperties": 1,
+        "properties": {
+            "toggle": entity.clone(),
+            "turn_on": { "type": "string", "description": "Entity id; also activates a scene or runs a script" },
+            "turn_off": entity.clone(),
+            "brightness": level("A light's brightness in percent"),
+            "volume": level("A media player's volume in percent"),
+            "position": level("A cover's position in percent: 100 open, 0 closed (blinds, shades)"),
+            "stop": { "type": "string", "description": "Cover entity id: stop it moving" },
+            "call": {
+                "type": "object",
+                "description": "Any service",
+                "properties": {
+                    "service": { "type": "string", "description": "domain.service, e.g. media_player.media_next_track" },
+                    "entity": entity,
+                    "data": { "type": "object", "description": "Service data, e.g. {\"rgb_color\": [255, 0, 0]}" },
+                },
+                "required": ["service"],
+                "additionalProperties": false,
+            },
         },
         "additionalProperties": false,
     })

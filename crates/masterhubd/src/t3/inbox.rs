@@ -243,6 +243,8 @@ pub(super) fn spawn(config: &masterhub_core::config::Config) -> std::io::Result<
                         continue;
                     }
                 }
+                // Retry on the next feed update if the hub was unplugged.
+                if answer.is_err() { break; }
                 if let Ok(Answer::Chose(label)) = answer
                     && item.respond(&card, &label).is_none()
                 {
