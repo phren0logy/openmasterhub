@@ -302,3 +302,84 @@ fn replug_cancels_pending_long_press_and_accepts_a_new_down_edge() {
     hub.advance_key_holds(Instant::now() + long, long);
     assert_eq!(hub.page, 1);
 }
+
+/// Replay real input reports against the controller with a virtual clock.
+/// Retain both command channels so each reconnect can check the power state.
+#[test]
+fn simulated_desk_survives_repeated_sleep_replug_and_wake_cycles() {
+    let mut hub = controller(r#"
+idle_minutes = 60
+backlight = { keypad = 48, dial = 73 }
+[[profile]]
+name = "Desk"
+[profile.dial]
+cw = { page = "next" }
+release = { page = "next" }
+[[profile.page]]
+name = "First"
+[[profile.page.key]]
+index = 0
+release = { page = "next" }
+[[profile.page]]
+name = "Second"
+[[profile.page.key]]
+index = 0
+release = { page = "next" }
+"#);
+    let dial = |hub: &mut Controller| {
+        let (commands, rx) = channel();
+        let info = ModuleInfo { kind: ModuleKind::Dial, serial: "dial".into(), path: String::new(), usb_bus: None, usb_ports: None };
+        hub.handle(Msg::Connected { info, commands, firmware: None, needs_replug: false });
+        rx
+    };
+    let brightness = |rx: &Receiver<DeviceCmd>| rx.try_iter().filter_map(|cmd| match cmd {
+        DeviceCmd::Backlight(level) => Some(level),
+        _ => None,
+    }).last();
+    let mut keys = keypad(&mut hub);
+    let mut screen = dial(&mut hub);
+    let turn = InputReport::DialTurn(Rotation::Clockwise);
+    let key = |pressed| InputReport::Keys(std::array::from_fn(|i| i == 0 && pressed));
+    for cycle in 0..6 {
+        let before = hub.page;
+        let due = hub.power.deadline.unwrap();
+        hub.advance_timers(due);
+        assert_eq!(brightness(&keys), Some(0));
+        assert_eq!(brightness(&screen), Some(0));
+        unplug(&mut hub);
+        hub.handle(Msg::Disconnected { serial: "dial".into() });
+        hub.input("dial", turn.clone(), due);
+        hub.input("keys", key(true), due);
+        assert!(hub.power.asleep());
+        keys = keypad(&mut hub);
+        screen = dial(&mut hub);
+        assert_eq!(brightness(&keys), Some(0));
+        assert_eq!(brightness(&screen), Some(0));
+        let at = |ms| due + Duration::from_millis(ms);
+        match cycle % 3 {
+            0 => {
+                for ms in [0, 150, 300, 450] {
+                    hub.input("dial", turn.clone(), at(ms));
+                }
+            }
+            1 => {
+                hub.input("keys", key(true), due);
+                hub.input("keys", key(false), at(600));
+            }
+            _ => {
+                hub.input("dial", InputReport::DialButton { pressed: true }, due);
+                hub.input("dial", InputReport::DialButton { pressed: false }, at(600));
+            }
+        }
+        assert_eq!(brightness(&keys), Some(48));
+        assert_eq!(brightness(&screen), Some(73));
+        assert_eq!(hub.page, before, "wake gesture on cycle {cycle}");
+        if cycle % 2 == 0 {
+            hub.input("dial", turn.clone(), at(1000));
+        } else {
+            hub.input("keys", key(true), at(1000));
+            hub.input("keys", key(false), at(1050));
+        }
+        assert_ne!(hub.page, before, "fresh input on cycle {cycle}");
+    }
+}
