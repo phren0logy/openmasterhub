@@ -126,3 +126,19 @@ fn activation_survives_a_minimal_feed_but_tree_and_pr_views_need_more() {
     }
     assert_eq!(minimal[5]["action"], "Ignore");
 }
+
+#[test]
+fn simulated_source_retires_offline_and_replaces_on_reconnect() {
+    let results = replay(vec![
+        json!({"demo": 20}), json!("sessions"),
+        json!("offline"), json!("sessions"),
+        json!({"demo": 1}), json!("sessions"),
+    ]);
+    assert_eq!(results[1]["source"]["sessions"].as_array().unwrap().len(), 20);
+    assert_eq!(results[3], json!({"source": null}));
+    let source = &results[5]["source"];
+    assert_eq!(source["instance"], "sim");
+    assert_eq!(source["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(source["sessions"][0]["id"], "task-0");
+    assert_eq!(source["sessions"][0]["state"], "waiting");
+}

@@ -21,6 +21,7 @@ enum Event {
     Input(String, u8, String),
     Question { text: String, choices: Vec<String> },
     Offline,
+    Sessions,
     Render(String),
 }
 
@@ -108,6 +109,14 @@ pub(crate) fn run() -> Result<()> {
                 board.update(Feed::parse(&demo(n), "sim", 0), None);
             }
             Event::Snapshot(data) => board.update(Feed::parse(&data, "sim", 0), None),
+            Event::Sessions => {
+                // Compare adapter output without registering a live source or opening a link.
+                let snapshot = board.source().map(|(instance, sessions)| json!({
+                    "instance": instance, "sessions": sessions,
+                }));
+                println!("{}", json!({"source": snapshot}));
+                continue;
+            }
             Event::Offline => board.update(None, None),
             Event::Question { text, choices } => {
                 let mut ask = Ask::new(text, choices.into_iter().map(|c| (c, None)).collect(), config.font.clone())?;

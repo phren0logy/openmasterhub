@@ -59,3 +59,50 @@ views. This measures the information our board needs. It does not assume those
 fields will be absent from the eventual upstream implementation.
 
 Run `cargo test --locked -p masterhubd --test t3_sim` without hardware.
+
+## Choosing a T3 source
+
+[PR #103](https://github.com/hoxton314/openmasterhub/pull/103) adds a
+standalone CLI adapter. Choose one publisher for each set of threads.
+The registry scopes identity by source, so it cannot deduplicate the same
+thread from these two publishers.
+
+| Requirement | Standalone adapter | Fork board |
+| --- | --- | --- |
+| Scope | One canonical project directory per process | All projects in one companion environment |
+| Instance filter | Hash printed on startup | Environment ID |
+| Session identity | Hash of environment and thread ID | Native or compact thread ID |
+| Titles | Hashed labels unless opted in | Sanitised display titles |
+| Attention and opening a thread | Yes | Yes |
+| Radar, PRs, hierarchy, Catch up and answering questions | No | Dedicated board and inbox |
+| Verified visits for Recent | No | No |
+
+For a widget-only machine, use the upstream daemon and CLI adapter once
+available. The in-process publisher and companion are then unnecessary.
+For the full board, keep the companion and its existing publisher. Do not
+start a second CLI poller for those projects. The registry carries no
+lineage, request choices, PR snapshots or acknowledgement history. An open
+request alone cannot prove the user visited a thread.
+
+To migrate a widget, stop its old publisher first, wait for its rows to
+clear, start the new source and replace the Instance filter. Test All,
+Attention and one navigation before retiring the old setup. Reverse the
+steps to roll back. No profile or service change is made by the comparison.
+
+### Reproduce the comparison
+
+Build the fork daemon on Linux, then pass the adapter from a checkout of
+the PR or merged upstream tree. Only use a trusted module.
+
+```sh
+cargo build --locked -p masterhubd
+node tools/compare-t3.mjs ../openmasterhub-t3/integrations/t3/source.mjs
+```
+
+The simulator accepts a JSON line containing `"sessions"` to inspect its
+current registry projection. Offline returns a null source. The comparison
+runs both projections on 35 synthetic cases. Both hide 14 snoozed or settled
+threads. Of 21 visible rows, 20 states match. For a failed thread also
+flagged as blocked, the board prioritises failure and the adapter prioritises
+the dependency flag. This fixture exercises conflicting input, without
+assuming the CLI ever emits that combination. It does not test desktop focus.
