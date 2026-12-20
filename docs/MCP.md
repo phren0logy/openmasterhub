@@ -111,7 +111,20 @@ precedence. Other pages keep their ordinary bindings.
 | Middle | Five entries in the current view. Press one to open its T3 thread. |
 | Bottom | Return, Away / I'm back, All / Up, Prev, Next |
 
-Radar counts working, waiting for input, finished and blocked threads.
+**Radar** starts in automatic mode. The middle row puts decisions first,
+then failures and blockers, reviews, tests and other running work. It includes
+PR alerts alongside threads. The small label on Radar shows the leading
+activity. Running threads use words in the title as hints for tests and
+reviews. The hints only affect presentation. A press opens the tracking
+thread in T3 for context. It never approves, retries or merges anything.
+
+Tap **Radar** while already on Radar to pin the standard threads-only view.
+Tap again to resume automatic ordering. The pin lasts for the daemon session.
+Switching views preserves the pin. Feed updates keep your project and selected
+thread when available, and wait for key or dial release and a pause in turns.
+Offline events disable navigation immediately.
+
+The Radar dial counts working, waiting for input, finished and blocked threads.
 Failures count as blocked. Turn the **left roller** to choose a project or
 all projects. The **right roller** and **dial** browse entries. The dial shows
 the highlighted entry. Press it to open the thread. From the summary, a

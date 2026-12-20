@@ -149,6 +149,7 @@ fn pr_check_review_and_merge_dimensions_are_independent() {
         ("passing", "approved", "conflicting", false, State::Conflict),
         ("passing", "approved", "mergeable", true, State::Idle),
         ("pending", "none", "unknown", false, State::Running),
+        ("pending", "review-required", "unknown", false, State::Blocked),
         ("failing", "approved", "mergeable", false, State::Failed),
     ] {
         let (state, _, _) = pr_state(&json!({"checksState":checks,"reviewDecision":review,"mergeability":merge,"isDraft":draft}));
@@ -439,9 +440,11 @@ fn only_new_watch_remarks_trigger_comment_attention() {
     load(&mut board, vec![row.clone()]);
     assert!(!board.feed.entries[board.rows[0]].pr_attention());
     assert!(board.smart.is_none());
+    let prior = board.binding(5);
     row["pullRequests"][0]["watch"]["remarkIds"] = json!(["one", "two"]);
     load(&mut board, vec![row.clone()]);
     load(&mut board, vec![row.clone()]);
+    assert_ne!(prior, board.binding(5));
     assert!(board.feed.entries[board.rows[0]].pr_attention());
     assert!(matches!(board.display(5), Some(LiveData::Tile {detail, ..}) if detail == "Comments"));
     let Action::Open { id, .. } = key(&mut board, 10) else { panic!() };
@@ -473,4 +476,55 @@ fn pull_alerts_keep_independent_signals_and_sort_first() {
     assert!(!board.feed.entries[board.rows[1]].pr_attention());
     dial(&mut board, "cw");
     assert!(matches!(dial(&mut board, "down"), Action::Open {link, ..} if link.ends_with("/publisher")));
+}
+
+#[test]
+fn radar_follows_work_and_restores_the_project_after_interruptions() {
+    let mut b = Board::default();
+    let coding = thread("contest", "running");
+    let tests = thread("tests", "running");
+    let mut review = thread("review", "running");
+    review["title"] = json!("Review API");
+    let mut decision = thread("approve", "running");
+    decision["hasActionableProposedPlan"] = json!(true);
+    let mut other = thread("other", "failed");
+    other["projectId"] = json!("q");
+    load(&mut b, vec![coding.clone(), tests.clone(), other.clone()]);
+    b.project = Some("p".into());
+    b.rebuild();
+    assert_eq!(key(&mut b, 5), open("tests"));
+    load(&mut b, vec![coding.clone(), tests.clone(), review.clone(), other.clone()]);
+    assert_eq!(key(&mut b, 5), open("review"));
+    load(&mut b, vec![coding.clone(), tests.clone(), decision, other.clone()]);
+    assert_eq!(key(&mut b, 5), open("approve"));
+    assert!(b.preview_deadline().is_none());
+    load(&mut b, vec![coding.clone(), tests, other.clone()]);
+    assert_eq!(key(&mut b, 5), open("tests"));
+    load(&mut b, vec![coding, other]);
+    assert_eq!(key(&mut b, 5), open("contest"));
+    assert!(matches!(b.display(5), Some(LiveData::Tile { detail, .. }) if detail == "Coding"));
+}
+
+#[test]
+fn pin_survives_other_views_and_pr_alerts_route_to_the_publisher() {
+    let mut b = Board::default();
+    let mut job = thread("build", "running");
+    job["pullRequests"] = json!([pr("failing")]);
+    load(&mut b, vec![job.clone()]);
+    assert!(matches!(key(&mut b, 5), Action::Open { link, id }
+        if link == "t3code://threads/env/build" && id.starts_with("pr/")));
+    key(&mut b, 1);
+    assert_eq!(key(&mut b, 5), open("build"));
+    key(&mut b, 2);
+    load(&mut b, vec![job.clone(), thread("urgent", "failed")]);
+    assert_eq!(b.mode, Mode::Pulls);
+    key(&mut b, 1);
+    assert!(b.pinned);
+    assert_eq!(b.rows.len(), 2);
+    key(&mut b, 1);
+    assert_eq!(b.rows.len(), 3);
+    job["pullRequests"] = json!([pr("passing")]);
+    load(&mut b, vec![job]);
+    assert_eq!(b.rows.len(), 1);
+    assert_eq!(key(&mut b, 5), open("build"));
 }

@@ -19,12 +19,6 @@ portable daemon changes.
 
 ## T3 and fork maintenance
 
-- **PR command centre.** Show failed checks, review requests and recent
-  merges. Resolve each press against the displayed revision and open the
-  tracking T3 thread or PR. Keep approval and merge actions off the device.
-- **Adaptive board.** Choose controls for coding, tests, review and pending
-  input. Preserve manual page pins, honour claim priority and cancel pending
-  gestures on a context change. Replay simultaneous prompts and stale frames.
 - **Maintenance report.** Extend `tools/check-upstream` with a read-only
   inventory of merged or superseded patches, worktree activity and cache
   sizes across machines. Distinguish exact ancestry from squash candidates.

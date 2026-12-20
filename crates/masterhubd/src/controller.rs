@@ -131,6 +131,8 @@ struct Module {
     shown: HashMap<u8, Arc<Vec<u8>>>,
     // Physical targets held across claim changes. Dropped with the module on disconnect.
     question_down: std::collections::HashSet<u8>,
+    #[cfg(target_os = "linux")]
+    board_down: std::collections::HashSet<u8>,
     // Dynamic controls wait for the matching image transfer. Coalesced frames never arm it.
     bindings: HashMap<u8, (String, Arc<std::sync::OnceLock<Instant>>)>,
     source_displays: HashMap<u8, masterhub_sessions::Display>,
@@ -257,6 +259,10 @@ pub struct Controller {
     t3_threads: Vec<crate::t3::Thread>,
     #[cfg(target_os = "linux")]
     board: Option<crate::t3::board::Board>,
+    #[cfg(target_os = "linux")]
+    board_turn: Option<Instant>,
+    #[cfg(target_os = "linux")]
+    board_pending: Option<(Instant, crate::t3::board::Feed)>,
     /// The Claude desktop app's sessions, for those it runs over SSH.
     desktop: crate::claude::desktop::DesktopSessions,
     /// Counts status reports, to order sessions that started at the same time.
@@ -394,6 +400,10 @@ impl Controller {
             t3_threads: Vec::new(),
             #[cfg(target_os = "linux")]
             board: None,
+            #[cfg(target_os = "linux")]
+            board_turn: None,
+            #[cfg(target_os = "linux")]
+            board_pending: None,
             desktop: Default::default(),
             reports: 0,
             session_offset: 0,
@@ -499,6 +509,8 @@ impl Controller {
                         faders: None,
                         shown: HashMap::new(),
                         question_down: Default::default(),
+                        #[cfg(target_os = "linux")]
+                        board_down: Default::default(),
                         bindings: HashMap::new(),
                         source_displays: HashMap::new(),
                         placement: None,
@@ -583,6 +595,12 @@ impl Controller {
             }
             #[cfg(target_os = "linux")]
             Msg::T3Board(feed) => {
+                self.board_pending = None;
+                if feed.is_some() && self.board_busy(Instant::now()) {
+                    // Only the latest snapshot matters. Offline always disarms immediately.
+                    self.board_pending = feed.map(|data| (Instant::now() + Duration::from_millis(50), data));
+                    return;
+                }
                 let path = self.state_path.as_ref().map(|path| path.with_file_name("t3-history.json"));
                 let board = self.board.get_or_insert_with(|| crate::t3::board::Board::new(path.as_deref()));
                 board.update(feed, path.as_deref());
@@ -1359,7 +1377,8 @@ impl Controller {
     fn next_timer(&self) -> Option<Instant> {
         [
             #[cfg(target_os = "linux")]
-            self.board.as_ref().and_then(|board| board.preview_deadline()),
+            self.board_pending.as_ref().map(|(due, _)| *due)
+                .or_else(|| self.board.as_ref().and_then(|board| board.preview_deadline())),
             self.card.as_ref().map(|c| c.1),
             self.picker.as_ref().map(|p| p.until),
             self.dial_hold.as_ref().filter(|h| !h.fired).map(|h| h.since + self.long_press()),
@@ -1377,7 +1396,17 @@ impl Controller {
     fn advance_timers(&mut self, now: Instant) {
         self.check_idle(now);
         #[cfg(target_os = "linux")]
-        if let Some(link) = self.board.as_mut().and_then(|board| board.take_preview(now))
+        if self.board_pending.as_ref().is_some_and(|(due, _)| now >= *due) {
+            let (_, data) = self.board_pending.take().unwrap();
+            if self.board_busy(now) {
+                self.board_pending = Some((now + Duration::from_millis(50), data));
+            } else {
+                self.board_turn = None;
+                self.handle(Msg::T3Board(Some(data)));
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if self.board_pending.is_none() && let Some(link) = self.board.as_mut().and_then(|board| board.take_preview(now))
             && self.board_active() && !self.paused && !self.power.asleep() && self.picker.is_none()
             && let Err(error) = crate::claude::open_link(&link)
         {
@@ -2504,6 +2533,11 @@ impl Controller {
         for (control, index, event, value) in events {
             log::debug!("{control} {index} {event} {value:?}");
             let Some(target) = Control::of_input(control, index) else { continue };
+            #[cfg(target_os = "linux")]
+            if event == "up" && matches!(control, "key" | "dial") {
+                self.modules.get_mut(serial).unwrap().board_down.remove(
+                    &if control == "dial" { TARGET_DIAL } else { index });
+            }
             if self.consume_wake(serial, target, event, at, initial) {
                 continue;
             }
@@ -2539,6 +2573,11 @@ impl Controller {
             if self.board_active() && self.lane(serial).is_none() && self.picker.is_none()
                 && matches!(control, "key" | "dial" | "roller")
             {
+                if event == "down" {
+                    self.modules.get_mut(serial).unwrap().board_down.insert(ctl);
+                } else if control == "roller" || matches!(event, "cw" | "ccw") {
+                    self.board_turn = Some(at + Duration::from_millis(250));
+                }
                 if event == "down" && matches!(ctl, 5..=10 | TARGET_DIAL) && !self.board_ready(serial, ctl, at) {
                     continue;
                 }
@@ -2625,7 +2664,16 @@ impl Controller {
     }
 
     #[cfg(target_os = "linux")]
+    fn board_busy(&self, now: Instant) -> bool {
+        self.board_active() && (self.board_turn.is_some_and(|until| now < until)
+            || self.modules.values().any(|module| !module.board_down.is_empty()))
+    }
+
+    #[cfg(target_os = "linux")]
     fn board_ready(&self, serial: &str, ctl: u8, at: Instant) -> bool {
+        if self.board_pending.is_some() {
+            return false;
+        }
         let Some(board) = &self.board else { return false };
         let Some(id) = board.binding(ctl) else {
             // First dial press selects a row without activating it.
@@ -3600,6 +3648,30 @@ cw = { volume = "+2" }
         assert_eq!(media, hub.modules["dial"].shown[&TARGET_DIAL]);
         press(&mut hub, 14);
         assert!(hub.board_active());
+        // Freeze the displayed targets until both controls are released.
+        let mut urgent = data.clone();
+        urgent["threads"][0]["id"] = "urgent".into();
+        hub.input("keys", InputReport::Keys(std::array::from_fn(|i| i == 5)), Instant::now());
+        hub.input("dial", InputReport::DialButton { pressed: true }, Instant::now());
+        hub.handle(Msg::T3Board(Feed::parse(&urgent, "env", 0)));
+        hub.input("keys", InputReport::Keys([false; KEY_COUNT]), Instant::now());
+        hub.advance_timers(Instant::now() + Duration::from_millis(100));
+        assert!(hub.board.as_ref().unwrap().binding(5).unwrap().starts_with("first "));
+        assert!(!hub.board_ready("keys", 5, Instant::now()));
+        hub.input("dial", InputReport::DialButton { pressed: false }, Instant::now());
+        hub.advance_timers(Instant::now() + Duration::from_millis(250));
+        assert!(hub.board.as_ref().unwrap().binding(5).unwrap().starts_with("urgent "));
+        hub.input("dial", InputReport::DialTurn(Rotation::Clockwise), Instant::now());
+        hub.handle(Msg::T3Board(Feed::parse(&data, "env", 0)));
+        assert!(hub.board_pending.is_some());
+        hub.handle(Msg::T3Board(None));
+        assert!(hub.board_pending.is_none());
+        assert!(hub.board.as_ref().unwrap().binding(5).is_none());
+        hub.handle(Msg::T3Board(Feed::parse(&data, "env", 0)));
+        hub.advance_timers(Instant::now() + Duration::from_secs(1));
+        assert!(hub.board.as_ref().unwrap().binding(5).unwrap().starts_with("first "));
+        press(&mut hub, 2);
+        press(&mut hub, 1);
         let radar = hub.modules["dial"].shown[&TARGET_DIAL].clone();
         assert_ne!(radar, media);
         assert_eq!(hub.modules["keys"].shown.len(), 15);

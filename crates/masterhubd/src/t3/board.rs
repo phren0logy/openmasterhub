@@ -14,6 +14,7 @@ mod source;
 mod pulls;
 #[cfg(test)]
 use pulls::pr_state;
+mod adaptive;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -257,6 +258,7 @@ pub struct Board {
     online: bool,
     history: History,
     mode: Mode,
+    pinned: bool,
     project: Option<String>,
     path: Vec<String>,
     selected: Option<String>,
@@ -351,7 +353,15 @@ impl Board {
         self.smart =
             unread.iter().min_by_key(|(index, time)| (entries[*index].state, std::cmp::Reverse(*time))).map(|(index, _)| *index);
         unread.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
+        let automatic = self.mode == Mode::Radar && !self.pinned;
         self.rows = match self.mode {
+            Mode::Radar if automatic => {
+                let mut rows: Vec<_> = active.clone()
+                    .filter(|(_, entry)| !entry.pr || entry.pr_attention())
+                    .map(|(index, _)| index).collect();
+                rows.sort_by_cached_key(|&index| entries[index].focus());
+                rows
+            }
             Mode::Radar => radar.clone().map(|(index, _)| index).collect(),
             Mode::Pulls => {
                 let mut rows: Vec<_> = pulls.map(|(index, _)| index).collect();
@@ -391,9 +401,17 @@ impl Board {
         let blocked = count(State::Blocked) + count(State::Failed);
         let working = count(State::Running);
         let done = count(State::Finished);
+        let radar_label = if self.pinned {
+            "Pinned".to_owned()
+        } else if automatic {
+            let focus = self.rows.first().map_or(adaptive::Focus::Other, |&i| entries[i].focus());
+            focus.label().to_owned()
+        } else {
+            radar.clone().count().to_string()
+        };
         let mut tiles = vec![
             tile("Back", "Main", DIM, false),
-            tile("Radar", &radar.clone().count().to_string(), BLUE, self.mode == Mode::Radar),
+            tile("Radar", &radar_label, BLUE, self.mode == Mode::Radar),
             tile("PRs", &open.to_string(), if attention > 0 { RED } else { PURPLE }, self.mode == Mode::Pulls),
             tile("Catch up", &unread.len().to_string(), GOLD, self.mode == Mode::CatchUp),
             tile("Tree", &format!("{} group{}", parents.len(), if parents.len() == 1 { "" } else { "s" }), GREEN, self.mode == Mode::Tree),
@@ -405,6 +423,8 @@ impl Board {
                     && let Some(children) = parents.get(&entry.id)
                 {
                     format!("{children} sub")
+                } else if automatic && !entry.pr && entry.state == State::Running {
+                    entry.focus().label().to_owned()
                 } else {
                     entry.board_detail()
                 };
@@ -510,7 +530,7 @@ impl Board {
             _ => return None,
         };
         let entry = &self.feed.entries[row];
-        self.online.then(|| format!("{} {}", entry.id, entry.link))
+        self.online.then(|| format!("{} {} {} {:?}", entry.id, entry.link, entry.version, entry.remarks))
     }
 
     fn open(&self, index: usize) -> Action {
@@ -567,7 +587,12 @@ impl Board {
                 self.rebuild();
                 return Action::Back;
             }
-            ("key", 1, "down") => self.switch(Mode::Radar),
+            ("key", 1, "down") => {
+                if self.mode == Mode::Radar {
+                    self.pinned = !self.pinned;
+                }
+                self.switch(Mode::Radar);
+            }
             ("key", 2, "down") => self.switch(Mode::Pulls),
             ("key", 3, "down") => self.switch(Mode::CatchUp),
             ("key", 4, "down") => self.switch(Mode::Tree),
