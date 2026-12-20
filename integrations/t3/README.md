@@ -61,3 +61,60 @@ MASTERHUBD_TEST_BIN=target/debug/masterhubd node --test integrations/t3/*.test.m
 ```
 
 The tests use synthetic threads and a simulated opener. No T3 login is required.
+
+## Cross-machine dashboard
+
+Run with Node 22+ from the repository root. This separate, read-only adapter
+requires a **stdio MCP server** exposing `t3_environment_links` and
+`t3_thread_list`. By default it launches `t3 mcp` on PATH. Check with
+`--once` first.
+
+```sh
+node integrations/t3/machines.mjs --once
+node integrations/t3/machines.mjs --terminal
+node integrations/t3/machines.mjs
+```
+
+Some T3 builds (including the Nightly tested here) only offer `t3 mcp url`
+and print help for `t3 mcp`. On those builds set `T3_MCP_LAUNCHER` to a
+trusted executable that starts a compatible, already authorized local MCP
+stdio bridge. It is invoked without arguments or a shell. The dashboard
+does not open a URL or handle sign-in. Without a working transport it
+shows unknown rows. A connected agent's tools alone do not provide a
+standalone stdio launcher.
+
+`--once` prints one table and exits with code 1 for unknown or stale data.
+`--terminal` repeats without a daemon. The default repeats and publishes to
+the local v1 socket independently of terminal output. There is a 15-second
+deadline per refresh and a 10-second pause between refreshes. Ctrl+C stops
+both and releases the source. Run one publisher per daemon.
+
+Use **Agent session** with provider `t3-machines`, instance `linked` and view
+**All** or **Attention**. For example, the first slot shows the local machine.
+
+```toml
+widget = { kind = "agent_session", provider = "t3-machines", instance = "linked", view = "all", slot = 0 }
+```
+
+Subsequent slots follow the sorted machine hashes and can shift when links
+change. Compare the six-character prefix on the widget with the terminal.
+There are no activation routes or recent visits.
+
+* Every refresh discovers tools and lists local and reachable linked
+  environments across projects. It pages through unsettled, unsnoozed
+  threads excluding subagents. A successful discovery removes dropped links.
+* Active counts preparing, queued, starting, running and waiting threads,
+  plus any explicitly requesting input. Attention (widget `ask`) counts
+  only `waitingForInput` set to true. A thread waiting on another thread
+  does not by itself trigger attention.
+* Offline means unreachable or expired. Unknown means no usable reading.
+  Stale means a previously successful reading could not be refreshed.
+  A `links unknown` row signals failed discovery. All three conditions
+  clear counts and attention and use the widget's blocked state.
+* The dashboard only prints and publishes generated labels, hashed machine
+  identifiers, states and counts. List responses can include private metadata
+  in memory. Child stderr and error details are discarded. No thread reads,
+  replies, approvals or changes are requested.
+
+Run `node --test integrations/t3/machines.test.mjs` for synthetic MCP,
+failure, privacy and v1 socket tests.
