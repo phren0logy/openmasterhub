@@ -25,7 +25,7 @@ enum Event {
     Render(String),
 }
 
-fn demo(count: usize) -> Value {
+pub(super) fn demo(count: usize) -> Value {
     let titles = [
         "Review API",
         "Fix fonts",

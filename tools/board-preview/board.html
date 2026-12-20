@@ -1,0 +1,653 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>MasterHUB • offline preview</title>
+  <style>
+    * {
+      box-sizing: border-box;
+    }
+    body {
+      margin: 0;
+      color: var(--foreground, #262936);
+      font: 14px/1.45 var(--font-sans, system-ui);
+    }
+    main {
+      max-width: 940px;
+      margin: auto;
+      container-type: inline-size;
+    }
+    nav,
+    .tools,
+    .line,
+    .step,
+    .bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    nav,
+    .line {
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    nav {
+      margin: 4px 0 12px;
+    }
+    button {
+      font: inherit;
+      color: inherit;
+      cursor: pointer;
+      touch-action: manipulation;
+      background: transparent;
+      border: 1px solid var(--border, #bec3d1);
+      border-radius: 8px;
+      padding: 7px 11px;
+      font-weight: 550;
+    }
+    button:focus-visible,
+    input:focus-visible {
+      outline: 3px solid #5799ff;
+      outline-offset: 2px;
+    }
+    button:hover {
+      background: var(--secondary, #dce4f4);
+    }
+    button[aria-pressed='true'] {
+      background: var(--foreground, #262936);
+      color: var(--background, white);
+    }
+    .device {
+      color: #d4d8df;
+      background: linear-gradient(150deg, #383a44, #1c1e26 50%, #2c2e37);
+      padding: 1.8%;
+      border-radius: 3cqw;
+      box-shadow:
+        inset 0 1px 1px #767783,
+        0 3px 0 #08090e,
+        0 7px 12px #0003;
+    }
+    .rack {
+      display: grid;
+      grid-template-columns: 1.68fr 1fr;
+      gap: 1.5cqw;
+    }
+    .module {
+      background: linear-gradient(145deg, #24252e, #111217);
+      box-shadow:
+        0 0 0 2px #0b0c0f,
+        0 2px 0 1px #50515c,
+        inset 0 1px #55555f;
+      border-radius: 1.65cqw;
+    }
+    .reverse .rack {
+      grid-template-columns: 1fr 1.68fr;
+    }
+    .reverse #rotary {
+      order: -1;
+    }
+    #pad {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 1cqw;
+      padding: 1.5cqw;
+    }
+    .screen {
+      display: block;
+      padding: 0;
+      border: 0;
+      outline-offset: 3px;
+      background: #08090e;
+      aspect-ratio: 1;
+      overflow: hidden;
+      box-shadow:
+        0 0 0 0.32cqw #050509,
+        0 0.34cqw 0.15cqw 0.13cqw #000,
+        0 0.5cqw 0.1cqw 0.16cqw #454750;
+      border-radius: 1.2cqw;
+      position: relative;
+    }
+    .screen:hover {
+      filter: brightness(1.25);
+      outline: 2px solid #90cdf9;
+    }
+    .screen:active {
+      transform: translateY(2px);
+    }
+    img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      user-select: none;
+      pointer-events: none;
+    }
+    #rotary {
+      display: grid;
+      place-items: center;
+      position: relative;
+    }
+    #dial {
+      width: 85%;
+      border-radius: 50%;
+      border: 1.12cqw solid #292930;
+      box-shadow:
+        0 0 0 0.35cqw #595a67,
+        0 0 0 0.65cqw #0b0b11,
+        0 0.9cqw 1.5cqw #000;
+    }
+    .line {
+      font-size: 12px;
+      color: var(--muted-foreground, #656879);
+      margin: 14px 0 7px;
+    }
+    #mode {
+      font-weight: 650;
+      color: var(--foreground, #262936);
+    }
+    #light {
+      height: 3px;
+      margin: 1.8cqw 2% 0;
+      border-radius: 2px;
+      background: linear-gradient(90deg, #756fff, #f355e0, #756fff);
+      box-shadow: 0 0 7px #f355e0aa;
+    }
+    .asleep img,
+    .asleep #light {
+      visibility: hidden;
+    }
+    .bar {
+      justify-content: space-between;
+      margin-top: 2cqw;
+      gap: 1cqw;
+    }
+    .step {
+      flex: 1;
+      justify-content: space-between;
+      min-width: 0;
+      background: #101117;
+      border-radius: 1.25cqw;
+      color: #bdc1cb;
+      font-size: clamp(11px, 1.9cqw, 15px);
+    }
+    .step button {
+      display: grid;
+      place-items: center;
+      background: linear-gradient(#3c3e49, #272832);
+      border-color: #474954;
+      color: #fafafa;
+      min-width: 30px;
+      min-height: 32px;
+      width: 6cqw;
+      padding: 1px;
+      font: 21px/1 monospace;
+    }
+    .step button:active {
+      background: #51566e;
+    }
+    .step button:hover {
+      color: #badaff;
+    }
+    #readout {
+      display: flex;
+      gap: 14px;
+      align-items: center;
+      margin-top: 16px;
+      padding: 12px 14px;
+      background: var(--card, #f1f3f8);
+      border-radius: var(--radius, 12px);
+      border: 1px solid var(--border, #d3d7e2);
+    }
+    #inspect {
+      width: 80px;
+      height: 80px;
+      background: #101118;
+      border-radius: 9px;
+      flex: none;
+    }
+    #readout.zoom #inspect {
+      width: min(32cqw, 180px);
+      height: min(32cqw, 180px);
+    }
+    #readout.zoom {
+      flex-wrap: wrap;
+    }
+    #readout.zoom #info {
+      min-width: 115px;
+    }
+    #info {
+      flex: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+    #description {
+      color: var(--muted-foreground, #555967);
+      font-size: 13px;
+      margin-top: 3px;
+    }
+    #name {
+      font-size: 16px;
+      font-weight: 640;
+    }
+    small {
+      font: 11px var(--font-mono, monospace);
+      color: var(--muted-foreground, #656879);
+      letter-spacing: 0.08em;
+    }
+    details {
+      margin-top: 12px;
+    }
+    summary {
+      cursor: pointer;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    .bank {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 14px;
+      padding: 14px 0;
+    }
+    #knobs {
+      display: flex;
+      justify-content: space-around;
+      align-items: center;
+      gap: 5px;
+    }
+    .knob {
+      width: 27%;
+      aspect-ratio: 1;
+      border-radius: 50%;
+      padding: 0;
+      color: #eef1ff;
+      background: radial-gradient(#24252e, #363743 64%, #14151a 66%);
+      box-shadow: 0 3px 3px #0005;
+      position: relative;
+    }
+    .knob:hover {
+      background: #373849;
+    }
+    .knob:before {
+      position: absolute;
+      content: '';
+      top: 5%;
+      height: 12%;
+      left: 49%;
+      width: 3%;
+      background: #f355e0;
+      transform-origin: 50% 375%;
+      transform: rotate(var(--turn));
+    }
+    .knob[aria-pressed='true'] {
+      background: #873346;
+      color: #fff;
+    }
+    #sliders label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font: 12px monospace;
+    }
+    input {
+      width: 100%;
+      min-width: 20px;
+      accent-color: #9562ed;
+    }
+    @container (max-width:500px) {
+      nav {
+        font-size: 12px;
+        gap: 8px;
+      }
+      nav button {
+        padding: 6px 8px;
+      }
+      .bar {
+        flex-wrap: wrap;
+        gap: 5px;
+      }
+      .step {
+        flex: 1 0 42%;
+      }
+      .step:last-child {
+        flex-basis: 100%;
+      }
+      .rack,
+      .reverse .rack {
+        grid-template-columns: 1fr;
+        gap: 12px;
+      }
+      #pad {
+        padding: 3cqw;
+        gap: 2.5cqw;
+      }
+      #rotary {
+        width: 100%;
+        padding: 3cqw;
+      }
+      #dial {
+        width: 48%;
+      }
+      #inspect {
+        width: 58px;
+        height: 58px;
+      }
+      #name {
+        font-size: 14px;
+      }
+      .bank {
+        grid-template-columns: 1fr;
+      }
+      .knob {
+        width: 20%;
+      }
+    }
+  </style>
+  <main>
+    <nav aria-label="Preview controls">
+      <div class="tools"><button id="desktop">Desktop</button><button id="board">T3 board</button></div>
+      <div class="tools">
+        <button id="ask">Question</button><button id="sleep">Sleep</button><button id="flip">Swap sides</button
+        ><button id="reset">Reset</button>
+      </div>
+    </nav>
+    <div class="line"><span id="mode"></span><small>OFFLINE · SAMPLE DATA</small></div>
+    <div class="device">
+      <div class="rack">
+        <div id="pad" class="module"></div>
+        <div id="rotary" class="module">
+          <button class="screen" id="dial"><img alt="" /></button>
+        </div>
+      </div>
+      <div class="bar">
+        <div class="step">
+          <button data-k="18" aria-label="Previous project">−</button>Project<button
+            data-k="19"
+            aria-label="Next project"
+          >
+            +
+          </button>
+        </div>
+        <div class="step">
+          <button data-k="16" aria-label="Previous thread">−</button>Thread<button
+            data-k="17"
+            aria-label="Next thread"
+          >
+            +
+          </button>
+        </div>
+        <div class="step">
+          <button data-k="16" aria-label="Dial left">↶</button>Dial<button data-k="17" aria-label="Dial right">
+            ↷
+          </button>
+        </div>
+      </div>
+      <div id="light"></div>
+    </div>
+    <div id="readout">
+      <img id="inspect" alt="" />
+      <div id="info">
+        <small id="slot"></small>
+        <div id="name"></div>
+        <div id="description" role="status"></div>
+      </div>
+      <button id="zoom" aria-pressed="false">Inspect</button>
+    </div>
+    <details>
+      <summary>Knobs and faders · local controls</summary>
+      <div class="bank">
+        <div id="knobs"></div>
+        <div id="sliders"></div>
+      </div>
+      Scroll a knob to adjust it or press to mute. Faders and knobs show sample levels only.
+    </details>
+    <script>
+      const data = /*BOARD_DATA*/ null;
+      const $ = (id) => document.getElementById(id);
+      const keys = Array.from({ length: 15 }, (_, i) => {
+        const b = document.createElement('button');
+        b.className = 'screen';
+        b.innerHTML = '<img alt="">';
+        $('pad').append(b);
+        return b;
+      }).concat($('dial'));
+      let zoom = false,
+        state = 0,
+        home = false,
+        asleep = false,
+        asking = false,
+        frames = [],
+        focus = 15;
+      const url = (n) => 'data:image/jpeg;base64,' + data.frames[n][1];
+      const label = (k) => data.frames[frames[k]][0].trim() || 'Empty';
+      function inspect(k) {
+        focus = k;
+        $('inspect').hidden = asleep;
+        $('inspect').style.visibility = asleep ? 'hidden' : 'visible';
+        $('inspect').src = url(frames[k]);
+        $('inspect').style.borderRadius = k === 15 ? '50%' : '9px';
+        $('slot').textContent = asleep ? 'POWER' : k === 15 ? 'DIAL' : 'KEY ' + String(k + 1).padStart(2, '0');
+        $('name').textContent = asleep ? 'Displays asleep' : label(k);
+      }
+      function magnify(on) {
+        zoom = on;
+        $('zoom').setAttribute('aria-pressed', on);
+        $('zoom').textContent = on ? 'Done' : 'Inspect';
+        $('readout').classList.toggle('zoom', on);
+      }
+      function draw(note = '') {
+        const [screens, , mode] = data.states[state];
+        frames = [...(home ? data.desktop : screens)];
+        if (asking) {
+          frames.splice(0, 5, ...data.question.slice(0, 5));
+          frames[15] = data.question[5];
+        }
+        keys.forEach((b, k) => {
+          b.firstChild.src = url(frames[k]);
+          b.setAttribute('aria-label', asleep ? 'Wake displays' : label(k));
+          b.title = asleep ? 'Wake' : label(k);
+        });
+        document.querySelector('.device').classList.toggle('asleep', asleep);
+        $('mode').textContent = asleep
+          ? 'Sleeping'
+          : asking
+            ? 'Agent question'
+            : home
+              ? 'Desktop · Main'
+              : 'T3 Code / ' + (mode === 'CatchUp' ? 'Catch up' : mode);
+        for (const [id, on] of [
+          ['desktop', home],
+          ['board', !home],
+          ['ask', asking],
+          ['sleep', asleep],
+        ])
+          $(id).setAttribute('aria-pressed', on);
+        $('sleep').textContent = asleep ? 'Wake' : 'Sleep';
+        $('description').textContent = asleep
+          ? 'The first input only wakes the displays.'
+          : zoom
+            ? 'Select any key or the dial to enlarge its display.'
+            : note ||
+              (asking
+                ? 'Choose a top-row key or press the dial to dismiss.'
+                : home
+                  ? 'Press Threads to return to the board.'
+                  : 'Turn the dial to browse. Press a key or the dial to simulate opening a thread.');
+        inspect(focus);
+      }
+      function wake() {
+        if (!asleep) return false;
+        asleep = false;
+        draw('Awake · first input consumed');
+        return true;
+      }
+      function press(k) {
+        if (wake()) return;
+        if (zoom && k <= 15) {
+          inspect(k);
+          return;
+        }
+        focus = 15;
+        if (asking && (k < 5 || k === 15 || k === 16 || k === 17)) {
+          if (k === 16 || k === 17 || k === 3 || k === 4) return;
+          const note = k === 15 ? 'Question dismissed' : 'Simulated answer · ' + label(k);
+          asking = false;
+          draw(note);
+          return;
+        }
+        if (home) {
+          if (k === 14) {
+            home = false;
+            draw();
+            return;
+          }
+          draw(
+            k < 15
+              ? 'Simulated press · ' + label(k)
+              : 'Desktop controls are illustrative. No system settings changed.',
+          );
+          return;
+        }
+        const edge = data.states[state][1][k];
+        let note = '';
+        if (Array.isArray(edge)) {
+          [state, note] = edge;
+        } else state = edge;
+        if (k === 0) home = true;
+        draw(note);
+      }
+      keys.forEach((b, k) => {
+        b.onclick = () => press(k);
+        b.onpointerenter = () => inspect(k);
+        b.onfocus = () => inspect(k);
+      });
+      for (const b of document.querySelectorAll('[data-k]')) b.onclick = () => press(+b.dataset.k);
+      let lastTurn = -Infinity;
+      $('dial').addEventListener(
+        'wheel',
+        (e) => {
+          e.preventDefault();
+          if (e.timeStamp - lastTurn > 100) {
+            press(e.deltaY > 0 ? 17 : 16);
+            lastTurn = e.timeStamp;
+          }
+        },
+        { passive: false },
+      );
+      $('desktop').onclick = () => {
+        if (!wake()) {
+          magnify(false);
+          home = true;
+          asking = false;
+          focus = 15;
+          draw();
+        }
+      };
+      $('board').onclick = () => {
+        if (!wake()) {
+          magnify(false);
+          home = false;
+          asking = false;
+          focus = 15;
+          draw();
+        }
+      };
+      $('ask').onclick = () => {
+        if (!wake()) {
+          magnify(false);
+          asking = !asking;
+          focus = 15;
+          draw();
+        }
+      };
+      $('sleep').onclick = () => {
+        asleep = !asleep;
+        draw();
+      };
+      $('zoom').onclick = () => {
+        if (!wake()) {
+          magnify(!zoom);
+          draw();
+        }
+      };
+      $('flip').onclick = () => {
+        if (!wake()) document.querySelector('.device').classList.toggle('reverse');
+      };
+      $('reset').onclick = () => {
+        magnify(false);
+        document.querySelector('.device').classList.remove('reverse');
+        state = 0;
+        home = asking = asleep = false;
+        focus = 15;
+        bank();
+        draw();
+      };
+      document.addEventListener('keydown', (e) => {
+        if (e.altKey || e.metaKey || e.ctrlKey || e.target.matches('input')) return;
+        if (e.key === 'Escape') {
+          if (zoom) magnify(false);
+          else asking = false;
+          draw();
+          return;
+        }
+        if (['ArrowLeft', 'ArrowRight'].includes(e.key)) {
+          e.preventDefault();
+          if (!e.repeat) press(e.key === 'ArrowRight' ? 17 : 16);
+        }
+      });
+      function bank() {
+        $('knobs').replaceChildren();
+        $('sliders').replaceChildren();
+        for (let i = 0; i < 3; i++) {
+          const b = document.createElement('button');
+          b.className = 'knob';
+          let v = [62, 38, 75][i],
+            muted = false;
+          function paint() {
+            b.style.setProperty('--turn', v * 2.7 - 135 + 'deg');
+            b.textContent = muted ? 'Mute' : v + '%';
+            b.setAttribute('aria-label', 'Knob ' + (i + 1) + ' ' + b.textContent);
+            b.setAttribute('aria-pressed', muted);
+          }
+          b.onclick = () => {
+            if (!wake()) {
+              muted = !muted;
+              paint();
+            }
+          };
+          b.addEventListener(
+            'wheel',
+            (e) => {
+              e.preventDefault();
+              if (!wake()) {
+                v = Math.max(0, Math.min(100, v - Math.sign(e.deltaY) * 2));
+                paint();
+              }
+            },
+            { passive: false },
+          );
+          paint();
+          $('knobs').append(b);
+        }
+        for (let i = 0; i < 5; i++) {
+          const l = document.createElement('label');
+          l.innerHTML = 'F' + (i + 1) + '<input type="range"><output></output>';
+          const field = l.querySelector('input');
+          let v = [77, 50, 22, 67, 42][i];
+          field.value = v;
+          l.lastChild.textContent = v;
+          field.oninput = () => {
+            if (wake()) {
+              field.value = v;
+              return;
+            }
+            v = field.value;
+            l.lastChild.textContent = v;
+          };
+          $('sliders').append(l);
+        }
+      }
+      bank();
+      draw();
+    </script>
+  </main>
+</html>

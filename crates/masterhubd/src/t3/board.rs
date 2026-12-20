@@ -13,6 +13,8 @@ pub const PAGE: &str = "T3";
 mod source;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod preview;
 const BLUE: Rgb = Rgb::new(122, 162, 247);
 const GREEN: Rgb = Rgb::new(158, 206, 106);
 const RED: Rgb = Rgb::new(247, 118, 142);
@@ -299,6 +301,7 @@ enum Mode {
 }
 
 #[derive(Default)]
+#[cfg_attr(test, derive(Clone))]
 pub struct Board {
     feed: Feed,
     online: bool,
