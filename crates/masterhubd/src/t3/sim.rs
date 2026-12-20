@@ -145,7 +145,7 @@ pub(crate) fn run() -> Result<()> {
         }
         println!(
             "{}",
-            json!({"pending":queue.len(),"choice":choice,"action":format!("{action:?}"),"rows":(5..10).map(|i|board.binding(i)).collect::<Vec<_>>() })
+            json!({"pending":queue.len(),"choice":choice,"action":format!("{action:?}"),"rows":(5..10).map(|i|board.route(i)).collect::<Vec<_>>() })
         );
     }
     Ok(())

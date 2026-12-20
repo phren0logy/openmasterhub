@@ -71,7 +71,9 @@ fn project(data: &Value, env: &str, ids: &BTreeMap<String, u32>, now: i64) -> Op
         if parent.is_some() {
             threads.push(thread.clone());
         }
-        if !pending.is_null() || plan {
+        if (!pending.is_null() || plan) && row["settledAt"].is_null()
+            && inbox::timestamp(&row["snoozedUntil"]).is_none_or(|until| until <= now)
+        {
             let since =
                 [&pending["askedAt"], &pending["createdAt"], &pending["requestedAt"]].into_iter().find_map(inbox::timestamp);
             let marker = pending["requestId"].as_str().or_else(|| pending["id"].as_str()).map(str::to_owned);
@@ -291,6 +293,8 @@ mod tests {
         "threads":[
             {"id":"a:b","title":"A","projectId":"p","pendingRuntimeRequest":{"requestId":"req","createdAt":"2026-01-01T00:00:00Z","text":"secret"}},
             {"id":"b","title":"B","projectId":"q","hasActionableProposedPlan":true,"status":"idle"},
+            {"id":"later","projectId":"q","snoozedUntil":"2030-01-01T00:00:00Z","pendingRuntimeRequest":{"id":"4"}},
+            {"id":"done","projectId":"q","settledAt":"now","pendingRuntimeRequest":{"id":"5"}},
             {"id":"gone","title":"C","projectId":"q","deletedAt":"now","pendingRuntimeRequest":{"id":"3"}},
             {"id":"busy","projectId":"q","status":"running","title":"D"}
         ]});

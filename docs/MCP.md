@@ -74,7 +74,8 @@ sessions remain available. Removing `--t3` disables discovery and the attention 
 
 **T3 attention inbox**. With `--t3`, the inbox follows pending requests in
 all projects on the local T3 server, even when a thread has no connected
-session widget. It also includes linked workflow questions. Human requests
+session widget. It skips settled and snoozed threads when collecting native
+requests. It also includes linked workflow questions. Human requests
 (including approvals that need the desktop) come before proposed plans.
 Within each group the oldest comes first. The dial caption shows a short
 project name, age and remaining count, including this card. Age starts at

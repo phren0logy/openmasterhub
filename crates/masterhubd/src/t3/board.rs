@@ -519,7 +519,7 @@ impl Board {
     }
 
     // A PR can migrate to another publisher without changing its visible label.
-    pub fn binding(&self, target: u8) -> Option<String> {
+    fn target_entry(&self, target: u8) -> Option<&Entry> {
         let row = match target {
             5..=9 => *self.rows.get(self.cursor() / 5 * 5 + usize::from(target - 5))?,
             10 => self.smart?,
@@ -529,8 +529,18 @@ impl Board {
             }
             _ => return None,
         };
-        let entry = &self.feed.entries[row];
-        self.online.then(|| format!("{} {} {} {:?}", entry.id, entry.link, entry.version, entry.remarks))
+        self.online.then(|| &self.feed.entries[row])
+    }
+
+    pub fn route(&self, target: u8) -> Option<String> {
+        let entry = self.target_entry(target)?;
+        Some(format!("{} {}", entry.id, entry.link))
+    }
+
+    // Keep request metadata private to the display transfer guard.
+    pub fn binding(&self, target: u8) -> Option<String> {
+        let entry = self.target_entry(target)?;
+        Some(format!("{} {} {} {:?}", entry.id, entry.link, entry.version, entry.remarks))
     }
 
     fn open(&self, index: usize) -> Action {
