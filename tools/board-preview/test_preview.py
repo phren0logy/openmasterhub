@@ -96,5 +96,74 @@ with sync_playwright() as driver:
     assert page.locator("output").first.inner_text() == "15"
     reset()
     assert text(".knob:first-child") == "62%"
+    # Use the same checks with older exports that lack alternative themes.
+    themes = page.evaluate("Object.keys(data.themes || {})")
+    assert page.locator("#theme").is_disabled() == (not themes)
+    page.click("#compare")
+    reference = page.locator("#reference .pad img")
+    assert reference.count() == 15
+    for width in [320, 680, 1200]:
+        page.set_viewport_size({"width": width, "height": 900})
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.evaluate("keys.every(k => k.offsetWidth >= 40)")
+    assert reference.first.bounding_box()["x"] > keys.last.bounding_box()["x"]
+    if themes:
+        page.select_option("#theme", themes[0])
+        page.select_option("#other", index=0)
+        page.evaluate("""async () => {
+            for (const atlas of Object.values(data.themes)) {
+                if (atlas.length !== data.frames.length) throw Error('unaligned atlas');
+                for (const jpeg of atlas) {
+                    const img = new Image();
+                    img.src = 'data:image/jpeg;base64,' + jpeg;
+                    await img.decode();
+                }
+            }
+            if (!keys.every((key, i) => key.firstChild.src.endsWith(
+                data.themes[$('theme').value][frames[i]]))) throw Error('theme');
+        }""")
+    def swap(a, b):
+        page.click("#edit")
+        key(a)
+        key(b)
+        page.click("#edit")
+    swap(2, 14)
+    assert "Radar" in text("#mode")
+    assert "PRs" in keys.nth(14).get_attribute("aria-label")
+    assert page.evaluate("originals[2].src === url(data.states[0][0][2], '')")
+    key(14)
+    assert "PRs" in text("#mode") or "Pulls" in text("#mode")
+    assert page.evaluate("originals[15].src === url(data.states[state][0][15], '')")
+    page.click("#desktop")
+    key(2)
+    assert "Desktop" not in text("#mode")
+    swap(0, 8)
+    page.click("#ask")
+    key(8)
+    assert text("#description") == "Simulated answer · Run tests"
+    page.click("#restore")
+    assert "PRs" in keys.nth(2).get_attribute("aria-label")
+    page.clock.install()
+    page.click("#play")
+    page.click("#stop")
+    page.clock.fast_forward(5000)
+    assert text("#progress") == "Stopped"
+    assert "PRs" in text("#mode") or "Pulls" in text("#mode")
+    page.select_option("#scenario", "Agent question")
+    page.click("#play")
+    assert text("#mode") == "Agent question"
+    reset()
+    page.clock.fast_forward(5000)
+    assert "Radar" in text("#mode") and not text("#progress")
+    assert page.locator("#reference").is_hidden()
+    assert page.locator("#theme").input_value() == ""
+    swap(3, 9)
+    page.select_option("#scenario", "Catch up")
+    page.click("#play")
+    assert "Catch up" in text("#mode")
+    page.clock.run_for(3000)
+    assert "Complete" in text("#progress") and "Would open" in text("#description")
+    reset()
+    assert "PRs" in keys.nth(2).get_attribute("aria-label")
     assert not issues, issues
     browser.close()

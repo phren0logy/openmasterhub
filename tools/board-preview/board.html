@@ -13,7 +13,8 @@
       font: 14px/1.45 var(--font-sans, system-ui);
     }
     main {
-      max-width: 940px;
+      max-width: 960px;
+      padding: clamp(10px, 2vw, 24px);
       margin: auto;
       container-type: inline-size;
     }
@@ -83,10 +84,10 @@
     .reverse .rack {
       grid-template-columns: 1fr 1.68fr;
     }
-    .reverse #rotary {
+    .reverse .rotary {
       order: -1;
     }
-    #pad {
+    .pad {
       display: grid;
       grid-template-columns: repeat(5, 1fr);
       gap: 1cqw;
@@ -122,12 +123,12 @@
       user-select: none;
       pointer-events: none;
     }
-    #rotary {
+    .rotary {
       display: grid;
       place-items: center;
       position: relative;
     }
-    #dial {
+    .dial {
       width: 85%;
       border-radius: 50%;
       border: 1.12cqw solid #292930;
@@ -145,7 +146,7 @@
       font-weight: 650;
       color: var(--foreground, #262936);
     }
-    #light {
+    .light {
       height: 3px;
       margin: 1.8cqw 2% 0;
       border-radius: 2px;
@@ -153,7 +154,7 @@
       box-shadow: 0 0 7px #f355e0aa;
     }
     .asleep img,
-    .asleep #light {
+    .asleep .light {
       visibility: hidden;
     }
     .bar {
@@ -316,15 +317,15 @@
         grid-template-columns: 1fr;
         gap: 12px;
       }
-      #pad {
+      .pad {
         padding: 3cqw;
         gap: 2.5cqw;
       }
-      #rotary {
+      .rotary {
         width: 100%;
         padding: 3cqw;
       }
-      #dial {
+      .dial {
         width: 48%;
       }
       #inspect {
@@ -341,47 +342,200 @@
         width: 20%;
       }
     }
+    body {
+      background: var(--background, #f5f6fa);
+    }
+    main.comparing {
+      max-width: 1520px;
+    }
+    header,
+    .settings,
+    .caption {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+    h1 {
+      font-size: 21px;
+      letter-spacing: -0.04em;
+      margin: 0;
+    }
+    header {
+      margin-bottom: 16px;
+    }
+    header small {
+      color: var(--muted-foreground, #526477);
+    }
+    .settings {
+      padding: 12px;
+      background: var(--card, white);
+      border: 1px solid var(--border, #d3d7e2);
+      border-radius: 14px;
+      margin-bottom: 12px;
+    }
+    .tools {
+      flex-wrap: wrap;
+    }
+    select {
+      font: inherit;
+      color: inherit;
+      background: var(--card, white);
+      border: 1px solid var(--border, #bec3d1);
+      border-radius: 8px;
+      padding: 7px;
+      max-width: min(45cqw, 200px);
+    }
+    label,
+    .caption,
+    #progress,
+    #hint {
+      font-size: 13px;
+      font-weight: 550;
+    }
+    #play {
+      background: #5141bf;
+      border-color: #5141bf;
+      color: white;
+    }
+    #play:hover {
+      background: #40329d;
+    }
+    button:disabled {
+      opacity: 0.5;
+      cursor: default;
+    }
+    #hint,
+    #progress {
+      color: var(--muted-foreground, #574899);
+    }
+    #boards {
+      display: grid;
+      gap: 22px;
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .pane {
+      container-type: inline-size;
+    }
+    .caption {
+      margin: 0 0 10px;
+      min-height: 36px;
+    }
+    .editing .pad .screen {
+      cursor: crosshair;
+      outline: 1px dashed #bfb9ff;
+    }
+    .editing .pad .screen[aria-pressed='true'] {
+      outline: 3px solid #59ffdc;
+    }
+    [hidden] {
+      display: none !important;
+    }
+    @container (min-width: 640px) {
+      .comparing #boards {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+    }
+    @container (max-width: 500px) {
+      .settings,
+      nav {
+        font-size: 12px;
+      }
+      .settings {
+        padding: 8px;
+      }
+      .settings button,
+      nav button {
+        padding: 6px 7px;
+      }
+      #readout {
+        padding: 8px;
+        gap: 8px;
+      }
+    }
   </style>
   <main>
+    <header>
+      <h1>MasterHUB Studio</h1>
+      <small>OFFLINE · SAMPLE DATA</small>
+    </header>
+    <div class="settings">
+      <div class="tools">
+        <label for="scenario">Scenario</label>
+        <select id="scenario"></select>
+        <button id="play">▶ Play</button>
+        <button id="stop" disabled>Stop</button>
+      </div>
+      <div class="tools">
+        <button id="edit" aria-pressed="false">Edit layout</button>
+        <button id="restore" disabled>Restore layout</button>
+        <button id="compare" aria-pressed="false">Compare</button>
+      </div>
+    </div>
     <nav aria-label="Preview controls">
       <div class="tools"><button id="desktop">Desktop</button><button id="board">T3 board</button></div>
       <div class="tools">
-        <button id="ask">Question</button><button id="sleep">Sleep</button><button id="flip">Swap sides</button
-        ><button id="reset">Reset</button>
+        <button id="ask">Question</button><button id="sleep">Sleep</button
+        ><button id="flip">Swap sides</button><button id="reset">Reset</button>
       </div>
     </nav>
-    <div class="line"><span id="mode"></span><small>OFFLINE · SAMPLE DATA</small></div>
-    <div class="device">
-      <div class="rack">
-        <div id="pad" class="module"></div>
-        <div id="rotary" class="module">
-          <button class="screen" id="dial"><img alt="" /></button>
+    <div class="line"><span id="mode"></span><span id="progress" role="status"></span></div>
+    <p id="hint" role="status" hidden></p>
+    <div id="boards">
+      <section class="pane">
+        <div class="caption">
+          <span>Live board</span
+          ><label
+            >Theme
+            <select id="theme"></select
+          ></label>
         </div>
-      </div>
-      <div class="bar">
-        <div class="step">
-          <button data-k="18" aria-label="Previous project">−</button>Project<button
-            data-k="19"
-            aria-label="Next project"
-          >
-            +
-          </button>
+        <div class="device">
+          <div class="rack">
+            <div id="pad" class="module pad"></div>
+            <div id="rotary" class="module rotary">
+              <button class="screen dial" id="dial"><img alt="" /></button>
+            </div>
+          </div>
+          <div class="bar">
+            <div class="step">
+              <button data-k="18" aria-label="Previous project">−</button>Project<button
+                data-k="19"
+                aria-label="Next project"
+              >
+                +
+              </button>
+            </div>
+            <div class="step">
+              <button data-k="16" aria-label="Previous thread">−</button>Thread<button
+                data-k="17"
+                aria-label="Next thread"
+              >
+                +
+              </button>
+            </div>
+            <div class="step">
+              <button data-k="16" aria-label="Dial left">↶</button>Dial<button
+                data-k="17"
+                aria-label="Dial right"
+              >
+                ↷
+              </button>
+            </div>
+          </div>
+          <div class="light" id="light"></div>
         </div>
-        <div class="step">
-          <button data-k="16" aria-label="Previous thread">−</button>Thread<button
-            data-k="17"
-            aria-label="Next thread"
-          >
-            +
-          </button>
+      </section>
+      <section class="pane" id="reference" hidden>
+        <div class="caption">
+          <span>Original layout</span
+          ><label
+            >Theme
+            <select id="other"></select
+          ></label>
         </div>
-        <div class="step">
-          <button data-k="16" aria-label="Dial left">↶</button>Dial<button data-k="17" aria-label="Dial right">
-            ↷
-          </button>
-        </div>
-      </div>
-      <div id="light"></div>
+      </section>
     </div>
     <div id="readout">
       <img id="inspect" alt="" />
@@ -417,7 +571,57 @@
         asking = false,
         frames = [],
         focus = 15;
-      const url = (n) => 'data:image/jpeg;base64,' + data.frames[n][1];
+      const device = document.querySelector('.device');
+      const reference = device.cloneNode(true);
+      reference.inert = true;
+      reference.querySelectorAll('[id]').forEach((el) => el.removeAttribute('id'));
+      reference.querySelector('.bar').remove();
+      $('reference').append(reference);
+      const originals = reference.querySelectorAll('.screen img');
+      const themes = Object.keys(data.themes || {});
+      for (const select of [$('theme'), $('other')]) {
+        select.add(new Option('Default', ''));
+        for (const name of themes) select.add(new Option(name, name));
+        select.disabled = !themes.length;
+        select.onchange = () => draw();
+      }
+      if (themes.length) $('other').selectedIndex = 1;
+      const url = (n, theme = $('theme').value) =>
+        'data:image/jpeg;base64,' + ((theme && data.themes[theme]?.[n]) || data.frames[n][1]);
+      const layout = keys.map((_, i) => i);
+      let editing = false,
+        selected = null;
+      function edit(on) {
+        editing = on;
+        selected = null;
+        device.classList.toggle('editing', on);
+        $('edit').setAttribute('aria-pressed', on);
+        $('edit').textContent = on ? 'Done editing' : 'Edit layout';
+        $('hint').hidden = !on;
+      }
+      function restore() {
+        layout.forEach((_, i) => (layout[i] = i));
+        selected = null;
+      }
+      $('restore').onclick = () => {
+        restore();
+        draw();
+      };
+      $('edit').onclick = () => {
+        if (wake()) return;
+        magnify(false);
+        edit(!editing);
+        draw();
+      };
+      function compare(on) {
+        $('reference').hidden = !on;
+        document.querySelector('main').classList.toggle('comparing', on);
+        $('compare').setAttribute('aria-pressed', on);
+      }
+      $('compare').onclick = () => {
+        compare($('reference').hidden);
+        draw();
+      };
       const label = (k) => data.frames[frames[k]][0].trim() || 'Empty';
       function inspect(k) {
         focus = k;
@@ -425,7 +629,11 @@
         $('inspect').style.visibility = asleep ? 'hidden' : 'visible';
         $('inspect').src = url(frames[k]);
         $('inspect').style.borderRadius = k === 15 ? '50%' : '9px';
-        $('slot').textContent = asleep ? 'POWER' : k === 15 ? 'DIAL' : 'KEY ' + String(k + 1).padStart(2, '0');
+        $('slot').textContent = asleep
+          ? 'POWER'
+          : k === 15
+            ? 'DIAL'
+            : 'KEY ' + String(k + 1).padStart(2, '0');
         $('name').textContent = asleep ? 'Displays asleep' : label(k);
       }
       function magnify(on) {
@@ -441,12 +649,27 @@
           frames.splice(0, 5, ...data.question.slice(0, 5));
           frames[15] = data.question[5];
         }
+        if (!$('reference').hidden)
+          originals.forEach((img, k) => {
+            img.src = url(frames[k], $('other').value);
+          });
+        frames = layout.map((action) => frames[action]);
+        $('restore').disabled = layout.every((action, i) => action === i);
+        $('hint').textContent =
+          selected === null
+            ? 'Choose two keys to swap their displays and actions across all pages.'
+            : 'Key ' +
+              (selected + 1) +
+              ' selected. Choose another key to swap, or select it again to cancel.';
+        reference.classList.toggle('asleep', asleep);
         keys.forEach((b, k) => {
+          if (editing && k < 15) b.setAttribute('aria-pressed', k === selected);
+          else b.removeAttribute('aria-pressed');
           b.firstChild.src = url(frames[k]);
           b.setAttribute('aria-label', asleep ? 'Wake displays' : label(k));
           b.title = asleep ? 'Wake' : label(k);
         });
-        document.querySelector('.device').classList.toggle('asleep', asleep);
+        device.classList.toggle('asleep', asleep);
         $('mode').textContent = asleep
           ? 'Sleeping'
           : asking
@@ -468,7 +691,7 @@
             ? 'Select any key or the dial to enlarge its display.'
             : note ||
               (asking
-                ? 'Choose a top-row key or press the dial to dismiss.'
+                ? 'Choose an answer or press the dial to dismiss.'
                 : home
                   ? 'Press Threads to return to the board.'
                   : 'Turn the dial to browse. Press a key or the dial to simulate opening a thread.');
@@ -480,16 +703,29 @@
         draw('Awake · first input consumed');
         return true;
       }
-      function press(k) {
+      function press(slot) {
+        stopPlayback();
         if (wake()) return;
-        if (zoom && k <= 15) {
-          inspect(k);
+        if (editing && slot < 15) {
+          if (selected === null) selected = slot;
+          else {
+            [layout[selected], layout[slot]] = [layout[slot], layout[selected]];
+            selected = null;
+          }
+          draw();
           return;
         }
+        if (zoom && slot <= 15) {
+          inspect(slot);
+          return;
+        }
+        activate(layout[slot] ?? slot);
+      }
+      function activate(k) {
         focus = 15;
         if (asking && (k < 5 || k === 15 || k === 16 || k === 17)) {
           if (k === 16 || k === 17 || k === 3 || k === 4) return;
-          const note = k === 15 ? 'Question dismissed' : 'Simulated answer · ' + label(k);
+          const note = k === 15 ? 'Question dismissed' : 'Simulated answer · ' + label(layout.indexOf(k));
           asking = false;
           draw(note);
           return;
@@ -502,7 +738,7 @@
           }
           draw(
             k < 15
-              ? 'Simulated press · ' + label(k)
+              ? 'Simulated press · ' + label(layout.indexOf(k))
               : 'Desktop controls are illustrative. No system settings changed.',
           );
           return;
@@ -565,26 +801,106 @@
       };
       $('zoom').onclick = () => {
         if (!wake()) {
+          edit(false);
           magnify(!zoom);
           draw();
         }
       };
       $('flip').onclick = () => {
-        if (!wake()) document.querySelector('.device').classList.toggle('reverse');
+        if (!wake()) device.classList.toggle('reverse');
       };
-      $('reset').onclick = () => {
+      const scenarios = {
+        'Review a PR': [
+          ['Pull requests', 2],
+          ['Open request', 5],
+          ['Return to desktop', 0],
+        ],
+        'Catch up': [
+          ['Catch up', 3],
+          ['Next thread', 17],
+          ['Open thread', 15],
+        ],
+        'Agent question': [
+          [
+            'Question received',
+            () => {
+              asking = true;
+              draw();
+            },
+          ],
+          [
+            'Sleep',
+            () => {
+              asleep = true;
+              draw();
+            },
+          ],
+          ['Wake', wake],
+          ['Answer', 0],
+        ],
+      };
+      for (const name of Object.keys(scenarios)) $('scenario').add(new Option(name));
+      let timer = null;
+      function stopPlayback(message = 'Stopped') {
+        if (timer === null) return;
+        clearTimeout(timer);
+        timer = null;
+        $('stop').disabled = true;
+        $('progress').textContent = message;
+      }
+      function startBoard() {
+        edit(false);
         magnify(false);
-        document.querySelector('.device').classList.remove('reverse');
         state = 0;
         home = asking = asleep = false;
         focus = 15;
+      }
+      $('play').onclick = () => {
+        stopPlayback();
+        startBoard();
+        const steps = scenarios[$('scenario').value];
+        let i = 0;
+        $('stop').disabled = false;
+        function next() {
+          const [title, action] = steps[i++];
+          if (typeof action === 'function') action();
+          else activate(action);
+          $('progress').textContent = i + ' / ' + steps.length + ' · ' + title;
+          if (i === steps.length) stopPlayback('Complete · ' + title);
+          else timer = setTimeout(next, 1400);
+        }
+        next();
+      };
+      $('stop').onclick = () => stopPlayback();
+      $('scenario').onchange = () => {
+        stopPlayback();
+        $('progress').textContent = '';
+      };
+      document.addEventListener(
+        'click',
+        (e) => {
+          if (e.target.closest('nav, #zoom, #edit, #restore, .bank')) stopPlayback();
+        },
+        true,
+      );
+      $('reset').onclick = () => {
+        stopPlayback();
+        $('progress').textContent = '';
+        $('scenario').selectedIndex = $('theme').selectedIndex = 0;
+        $('other').selectedIndex = themes.length ? 1 : 0;
+        compare(false);
+        restore();
+        startBoard();
+        device.classList.remove('reverse');
         bank();
         draw();
       };
       document.addEventListener('keydown', (e) => {
-        if (e.altKey || e.metaKey || e.ctrlKey || e.target.matches('input')) return;
+        if (e.altKey || e.metaKey || e.ctrlKey || e.target.matches('input, select')) return;
         if (e.key === 'Escape') {
-          if (zoom) magnify(false);
+          stopPlayback();
+          if (editing) edit(false);
+          else if (zoom) magnify(false);
           else asking = false;
           draw();
           return;
@@ -618,6 +934,7 @@
             'wheel',
             (e) => {
               e.preventDefault();
+              stopPlayback();
               if (!wake()) {
                 v = Math.max(0, Math.min(100, v - Math.sign(e.deltaY) * 2));
                 paint();
@@ -636,6 +953,7 @@
           field.value = v;
           l.lastChild.textContent = v;
           field.oninput = () => {
+            stopPlayback();
             if (wake()) {
               field.value = v;
               return;
