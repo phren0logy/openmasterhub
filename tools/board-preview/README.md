@@ -22,7 +22,16 @@ sharing. Config paths, actions, credentials and real sessions are excluded.
 - Use the dial arrows, mouse wheel or keyboard arrows to move the cursor.
   Press the dial to select. Inspect enlarges a display without pressing it.
   Swap sides reverses the keypad and dial. Reset restores the starting layout.
-- Question overlays the top row and dial with a sample prompt. Sleep blanks
+- Edit layout lets you select two keys to swap their displays and actions on
+  every page. Select the same key twice to cancel. Restore layout undoes all
+  swaps. Changes stay in memory and disappear when you reload.
+- Compare shows the original layout following the live board. Choose a theme
+  independently on each side when the export includes alternative images.
+  On narrow screens the reference appears below the live board.
+- Play starts a scenario from the initial board state with your layout and
+  themes. Stop leaves the current step available to explore. Reset cancels
+  playback and restores the initial board, layout, themes and sample levels.
+- Question overlays the first five logical keys and dial with a sample prompt. Sleep blanks
   the displays and consumes the next button press. These overlays run locally
   in the browser. Desktop widgets, three knobs and five faders are illustrative.
   They never talk to audio devices or launch applications.
