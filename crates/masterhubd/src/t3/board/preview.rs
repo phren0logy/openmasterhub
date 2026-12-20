@@ -55,6 +55,7 @@ fn intern(
         "{:?}",
         (
             board.mode,
+            board.pinned,
             &board.selected,
             &board.project,
             &board.path,
@@ -75,6 +76,7 @@ fn example() -> Board {
     demo["threads"][5]["pendingRuntimeRequest"] = Value::Null;
     demo["threads"][5]["status"] = json!("running");
     demo["threads"][2]["pullRequests"][0]["host"] = json!("github.com");
+    demo["threads"][2]["pullRequests"][0]["snapshot"]["checksState"] = json!("failing");
     let mut board = Board::default();
     board.update(Feed::parse(&demo, "sim", 0), None);
     assert!(board.feed.entries.iter().any(|e| e.pr));
@@ -87,6 +89,41 @@ fn export_board() {
     let config = std::env::var_os("OMH_PREVIEW_CONFIG")
         .map(|path| Config::load(Path::new(&path)).unwrap())
         .unwrap_or_default();
+    let mut data = bake(&config, None);
+    for (name, base, working, ready, attention, background) in [
+        (
+            "Glacier", "#a9a2ff", "#57cdff", "#42e5b7", "#ff708d", "#142e42",
+        ),
+        (
+            "Ember", "#ffac64", "#f4c98e", "#b6da79", "#ff6047", "#39241d",
+        ),
+    ] {
+        let mut variant = config.clone();
+        variant.leds.base = Color::parse(base);
+        variant.status.working = Color::parse(working).unwrap();
+        variant.status.ready = Color::parse(ready).unwrap();
+        variant.status.attention = Color::parse(attention).unwrap();
+        let alt = bake(&variant, Color::parse(background));
+        for field in ["states", "desktop", "question"] {
+            assert_eq!(data[field], alt[field]);
+        }
+        let frames = alt["frames"].as_array().unwrap();
+        assert_eq!(frames.len(), data["frames"].as_array().unwrap().len());
+        data["themes"][name] = Value::Array(
+            frames
+                .iter()
+                .enumerate()
+                .map(|(i, frame)| {
+                    assert_eq!(frame[0], data["frames"][i][0]);
+                    frame[1].clone()
+                })
+                .collect(),
+        );
+    }
+    write_preview(data);
+}
+
+fn bake(config: &Config, background: Option<Color>) -> Value {
     let renderer = Renderer::new(config.font.as_deref());
     let mut atlas = Atlas::default();
     let mut states = BTreeMap::new();
@@ -102,7 +139,7 @@ fn export_board() {
                 } else {
                     KEY_SIZE
                 };
-                atlas.frame(&renderer, &config, board.display(k).unwrap(), size)
+                atlas.frame(&renderer, config, board.display(k).unwrap(), size)
             })
             .collect();
         let mut edges = Vec::new();
@@ -170,7 +207,7 @@ fn export_board() {
             .and_then(|f| f.label.clone())
             .unwrap_or_else(|| fallback.to_string());
         // Copy only visible text and colours, never paths, bindings or commands.
-        let display = Face {
+        let mut display = Face {
             label: Some(label.clone()),
             background: face
                 .and_then(|f| f.background)
@@ -180,6 +217,10 @@ fn export_board() {
                 .or_else(|| Color::parse("#b3c9ff")),
             ..Default::default()
         };
+        if background.is_some() {
+            display.background = background;
+            display.text_color = Some(config.status.working);
+        }
         desktop.push(atlas.add(
             label,
             renderer.render(&display, KEY_SIZE, None, None, 0).unwrap(),
@@ -187,7 +228,7 @@ fn export_board() {
     }
     desktop.push(atlas.frame(
         &renderer,
-        &config,
+        config,
         &LiveData::Card {
             caption: "Now playing".into(),
             name: "Night drive".into(),
@@ -218,7 +259,10 @@ fn export_board() {
             )
         })
         .collect();
-    let data = json!({"states":graph,"frames":atlas.frames,"desktop":desktop,"question":question});
+    json!({"states":graph,"frames":atlas.frames,"desktop":desktop,"question":question})
+}
+
+fn write_preview(data: Value) {
     let html = include_str!("../../../../../tools/board-preview/board.html").replace(
         "/*BOARD_DATA*/ null",
         &data.to_string().replace('<', "\\u003c"),
@@ -229,7 +273,7 @@ fn export_board() {
     std::fs::write(out, html).unwrap();
     println!(
         "{} states, {} unique frames",
-        graph.len(),
-        atlas.frames.len()
+        data["states"].as_array().unwrap().len(),
+        data["frames"].as_array().unwrap().len()
     );
 }
