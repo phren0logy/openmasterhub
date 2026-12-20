@@ -2,6 +2,8 @@
 
 [Discussion #54](https://github.com/hoxton314/openmasterhub/issues/54) · [Rust types and registry](../crates/masterhub-sessions/src/lib.rs) · [Contract tests](../crates/masterhub-sessions/tests/contract.rs)
 
+See also the [optional v2 tree protocol](SESSION_TREES.md) on this fork.
+
 Use **Agent session** on keys and the dial to browse sessions from a connected adapter.
 Choose a provider and instance to narrow the list, or leave both blank for all sources.
 Navigation and Base LED attention are off by default. Existing Claude hooks keep working.

@@ -180,3 +180,30 @@ test('unsupported, rejected, oversized and stalled connections fail closed befor
   a.stop();
   assert.equal(signal.aborted, true);
 });
+
+test('tree mode falls back to grouped roots on a v1 daemon', async t => {
+  const { launch, peer } = await daemon(t);
+  launch({ trees: true });
+  const p = await peer();
+  await handshake(p);
+  assert.equal(p.requests[2].params.sessions.length, 2);
+  assert.ok(p.requests[2].params.sessions.every(row => !('parent_id' in row)));
+});
+
+test('only an acknowledged v2 row can open a nested session', async t => {
+  const { launch, peer } = await daemon(t);
+  const source = launch({ trees: true });
+  const p = await peer();
+  p.reply(1, ['session_sources_v1', 'session_sources_v2']);
+  await until(() => p.requests.length === 2);
+  assert.equal(p.requests[1].params.version, 2);
+  p.reply(2, { version: 2, lease: 42 });
+  await until(() => p.requests.length === 3);
+  assert.equal(p.requests[2].method, 'replace_session_tree');
+  assert.equal(p.requests[2].params.sessions.length, 4);
+  p.press({ session_id: opaque('nested'), activation_id: 1 });
+  p.reply(3, { revision: 1 });
+  p.press({ session_id: opaque('nested'), activation_id: 2 });
+  await until(() => source.calls.length > 0);
+  assert.deepEqual(source.calls, [{ type: 'session', sessionID: 'nested' }]);
+});

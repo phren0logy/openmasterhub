@@ -1,7 +1,7 @@
 # T3 and native session sources
 
 The Linux T3 Board projects its existing companion feed into
-`masterhub_sessions::Session` rows for the version 1 session source contract.
+`TreeSession` rows for the [version 2 contract](SESSION_TREES.md).
 This is an in-process adapter. It adds no listener, polling loop or credentials.
 
 ## Snapshot and routing
@@ -18,7 +18,10 @@ This is an in-process adapter. It adds no listener, polling loop or credentials.
   environment. Activation only opens a thread.
 * The snapshot takes up to 1,024 distinct unsettled threads in Radar priority
   order across all projects, independent of the selected page, filter or cursor.
-  PRs, hierarchy, project, run and request metadata stay on the dedicated board.
+  Each row includes a hashed project ID and a state-derived activity label.
+  Only subagent links inside this project and snapshot qualify. Missing
+  parents become roots and the adapter breaks cycles before publication.
+  PRs, run metadata and request details stay on the dedicated board.
 * Native IDs up to 128 bytes pass through. Longer valid IDs use `~` followed by
   their SHA-256 digest. The prefix cannot start a T3 ID. Titles are single-line,
   capped at 256 UTF-8 bytes, and fall back to `T3 Code` if blank or containing
@@ -81,7 +84,7 @@ For a widget-only machine, use the upstream daemon and CLI adapter.
 The in-process publisher and companion are then unnecessary.
 For the full board, keep the companion and its existing publisher. Do not
 start a second CLI poller for those projects. The registry carries no
-lineage, request choices, PR snapshots or acknowledgement history. An open
+request choices, PR snapshots or acknowledgement history. An open
 request alone cannot prove the user visited a thread.
 
 To migrate a widget, stop its old publisher first, wait for its rows to

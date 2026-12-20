@@ -5,6 +5,17 @@ over the existing local Unix socket. It needs a daemon advertising
 `session_sources_v1`. It uses the TUI's V2 client and Solid router. No server
 plugin, package installation, separate listener or OpenCode credentials are needed.
 
+## Optional session trees
+
+On the fork, set `OPENMASTERHUB_OPENCODE_TREES=1` before starting the TUI.
+The bridge selects [v2](../../docs/SESSION_TREES.md) when advertised and
+falls back to the original grouped roots on v1. Each visible child gets its
+own activation and visits. Project filters use the first 32 lowercase hex
+digits of SHA-256 of the root's projectID or directory when available.
+Rows without either value have no project ID. Waiting rows get priority
+at the limit, followed by recent visits and then creation time. If the
+limit cuts off a parent, retained children become roots.
+
 ## Try it with synthetic data
 
 From the repository root, run the tests with Node 22 or later.

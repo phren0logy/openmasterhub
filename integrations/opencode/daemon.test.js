@@ -32,10 +32,10 @@ test('two terminals publish to a real daemon and reclaim disconnected leases', {
     rmSync(dir, { recursive: true, force: true });
   });
   await once(child, 'spawn');
-  function connect(instance) {
+  function connect(instance, trees = false) {
     return new Promise(resolve => {
       const source = start({ client: fixture().client }, {
-        path: join(dir, 'openmasterhub.sock'), instance, retryMs: 50,
+        path: join(dir, 'openmasterhub.sock'), instance, trees, retryMs: 50,
         onPublished: data => resolve({ source, data }),
       });
       source.observe({ type: 'session', sessionID: 'review' });
@@ -47,6 +47,10 @@ test('two terminals publish to a real daemon and reclaim disconnected leases', {
   assert.equal(a.data.visits.length, 1);
   assert.deepEqual(a.data.sessions.map(s => s.state), ['waiting', 'running']);
   assert.deepEqual(a.data.sessions, b.data.sessions);
+  const tree = await connect('tree', true);
+  assert.equal(tree.data.sessions.length, 4);
+  assert.equal(tree.data.sessions.filter(s => s.parent_id).length, 2);
+  assert.equal(tree.data.sessions.filter(s => s.activity === 'Needs input').length, 2);
   a.source.stop();
   const replacement = await connect('a');
   assert.notEqual(a.data.lease, replacement.data.lease);

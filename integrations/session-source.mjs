@@ -30,7 +30,7 @@ function readLines(socket, receive) {
 }
 
 // Publish a complete snapshot and keep activation routes local until acknowledged.
-export function startSource({ provider, instance, label, snapshot, activate }, {
+export function startSource({ provider, instance, label, snapshot, treeSnapshot, activate }, {
   path = join(process.env.XDG_RUNTIME_DIR || tmpdir(), 'openmasterhub.sock'),
   pollMs = 1000, retryMs = 2000, timeoutMs = 15000, onPublished,
 } = {}) {
@@ -41,7 +41,7 @@ export function startSource({ provider, instance, label, snapshot, activate }, {
     const controller = new AbortController();
     const seen = new Set();
     let timer, pending, lease, routes, previous;
-    let id = 0, revision = 0;
+    let id = 0, revision = 0, version = 1;
     function close() {
       clearTimeout(timer);
       socket.destroy();
@@ -70,11 +70,13 @@ export function startSource({ provider, instance, label, snapshot, activate }, {
     schedule(close, timeoutMs);
     socket.once('connect', () => {
       request('get_capabilities', undefined, caps => {
-        if (!Array.isArray(caps) || !caps.includes('session_sources_v1')) return close();
+        if (!Array.isArray(caps)) return close();
+        if (treeSnapshot && caps.includes('session_sources_v2')) version = 2;
+        else if (!caps.includes('session_sources_v1')) return close();
         request('register_session_source', {
-          version: 1, provider, instance, label,
+          version, provider, instance, label,
         }, result => {
-          if (result.version !== 1 || !positive(result.lease)) return close();
+          if (result.version !== version || !positive(result.lease)) return close();
           lease = result.lease;
           void publish();
         });
@@ -84,13 +86,13 @@ export function startSource({ provider, instance, label, snapshot, activate }, {
     async function publish() {
       schedule(close, timeoutMs);
       try {
-        const next = await snapshot(controller.signal);
+        const next = await (version === 2 ? treeSnapshot : snapshot)(controller.signal);
         if (socket.destroyed) return;
         const key = JSON.stringify(next.data);
         if (key === previous) return schedule(publish, pollMs);
         // Neither revision is safe to route while replacement is unacknowledged.
         routes = undefined;
-        request('replace_sessions', { lease, revision: ++revision, ...next.data }, result => {
+        request(version === 2 ? 'replace_session_tree' : 'replace_sessions', { lease, revision: ++revision, ...next.data }, result => {
           if (result.revision !== revision) return close();
           routes = next.routes;
           previous = key;
