@@ -1,11 +1,22 @@
 import { createHash } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { startSource } from '../session-source.mjs';
-import { connect } from './machines-mcp.mjs';
+import { connect, endpoint, login } from './machines-mcp.mjs';
 
 const busy = new Set(['preparing', 'queued', 'starting', 'running', 'waiting']);
 const unavailable = async () => { throw new Error('MCP unavailable'); };
 const fingerprint = id => createHash('sha256').update(id).digest('hex').slice(0, 12);
+
+// Use only deliberately selected short names on a public display.
+export function aliases(text = '{}') {
+  const map = JSON.parse(text);
+  if (!map || typeof map !== 'object' || Array.isArray(map)) throw new Error('Invalid aliases');
+  for (const [id, label] of Object.entries(map)) {
+    if (!/^(local|[a-f0-9]{12})$/.test(id) || typeof label !== 'string' || !/^[a-zA-Z0-9_-]{1,12}$/.test(label))
+      throw new Error('Invalid alias');
+  }
+  return rows => rows.map(row => Object.hasOwn(map, row.id) ? { ...row, alias: map[row.id] } : row);
+}
 
 async function counts(call, environmentId) {
   const seen = new Set();
@@ -37,7 +48,7 @@ async function counts(call, environmentId) {
   return { active, attention };
 }
 
-export async function refresh(call, previous = []) {
+export async function refresh(call, previous = [], names = false) {
   const prior = new Map(previous.map(row => [row.id, row]));
   function unknown(id) {
     const last = prior.get(id)?.status;
@@ -58,13 +69,17 @@ export async function refresh(call, previous = []) {
     const machines = new Map();
     for (const link of links) {
       if (!link.environmentId || typeof link.environmentId !== 'string') throw new Error('Invalid link');
-      if (link.environmentId !== environmentId) machines.set(link.environmentId, link.status);
+      if (link.environmentId !== environmentId) machines.set(link.environmentId, link);
     }
-    remote = await Promise.all([...machines].map(([env, status]) => {
+    remote = await Promise.all([...machines].map(async ([env, { status, label }]) => {
       const id = fingerprint(env);
-      if (status === 'reachable') return poll(id, env);
-      if (status === 'unreachable' || status === 'expired') return { id, status: 'offline' };
-      return unknown(id);
+      const row = status === 'reachable' ? await poll(id, env)
+        : status === 'unreachable' || status === 'expired' ? { id, status: 'offline' } : unknown(id);
+      if (names && typeof label === 'string') {
+        const short = label.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 12);
+        if (short) row.alias = short;
+      }
+      return row;
     }));
   } catch {
     remote = previous.filter(row => row.id !== 'local' && row.id !== 'links').map(row => unknown(row.id));
@@ -74,9 +89,9 @@ export async function refresh(call, previous = []) {
 }
 
 export function snapshot(rows) {
-  const sessions = rows.map(({ id, status, active, attention }) => ({
+  const sessions = rows.map(({ id, alias, status, active, attention }) => ({
     id: id === 'local' ? '0-local' : '1-' + id,
-    title: id.slice(0, 6) + ' ' + (status === 'online' ? active + ' active ' + attention + ' ask' : status),
+    title: (alias ?? id.slice(0, 6)) + ' ' + (status === 'online' ? active + ' active ' + attention + ' ask' : status),
     state: status !== 'online' ? 'blocked' : attention ? 'waiting' : active ? 'running' : 'idle',
   }));
   return { data: { sessions, visits: [] }, routes: new Map() };
@@ -84,7 +99,7 @@ export function snapshot(rows) {
 
 export function terminal(rows) {
   return ['Machine       Status    Active  Attention', ...rows.map(row =>
-    row.id.padEnd(14) + row.status.padEnd(10) + String(row.active ?? '-').padEnd(8)
+    (row.alias ?? row.id).padEnd(14) + row.status.padEnd(10) + String(row.active ?? '-').padEnd(8)
       + (row.attention ?? '-'))].join('\n');
 }
 
@@ -96,9 +111,37 @@ export function publish(current, options) {
 }
 
 async function main(args) {
-  if (args.some(arg => !['--once', '--terminal'].includes(arg))) {
-    console.error('Usage: node integrations/t3/machines.mjs [--once | --terminal]');
+  const names = args.includes('--names');
+  args = args.filter(arg => arg !== '--names');
+  if (args.length > 1 || args.some(arg => !['--once', '--terminal', '--login'].includes(arg))) {
+    console.error('Usage: node integrations/t3/machines.mjs [--login | --once | --terminal] [--names]');
     process.exitCode = 2;
+    return;
+  }
+  let label;
+  try {
+    label = aliases(process.env.T3_MACHINE_ALIASES);
+  } catch {
+    console.error('Check T3_MACHINE_ALIASES.');
+    process.exitCode = 2;
+    return;
+  }
+  let url;
+  try {
+    url = endpoint(process.env.T3_MCP_URL);
+  } catch {
+    console.error('Set T3_MCP_URL to the MCP URL from T3 Sharing & access.');
+    process.exitCode = 2;
+    return;
+  }
+  if (args.includes('--login')) {
+    try {
+      await login(url);
+      console.log('Read-only T3 dashboard connected.');
+    } catch {
+      console.error('Could not complete read-only T3 sign-in.');
+      process.exitCode = 1;
+    }
     return;
   }
   const once = args.includes('--once');
@@ -114,17 +157,19 @@ async function main(args) {
   process.once('SIGTERM', stop);
   async function tick() {
     try {
-      client = process.env.T3_MCP_LAUNCHER ? connect(process.env.T3_MCP_LAUNCHER, []) : connect();
-      rows = await refresh(await client.discover(), rows);
+      client = connect(url);
+      rows = await refresh(await client.discover(), rows, names);
     } catch {
       rows = await refresh(unavailable, rows);
     } finally {
-      client?.close();
+      await client?.close();
+      client = undefined;
     }
     if (stopped) return;
+    rows = label(rows);
     console.log(terminal(rows));
     if (rows.some(row => row.status === 'unknown' || row.status === 'stale')) {
-      console.error('Incomplete T3 data. Check MCP stdio support, tools and linked environments.');
+      console.error('Incomplete T3 data. Check the MCP URL, --login and linked environments.');
       if (once) process.exitCode = 1;
     }
     if (!once) timer = setTimeout(tick, 10000);
