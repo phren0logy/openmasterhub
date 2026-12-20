@@ -77,8 +77,8 @@ thread from these two publishers.
 | Radar, PRs, hierarchy, Catch up and answering questions | No | Dedicated board and inbox |
 | Verified visits for Recent | No | No |
 
-For a widget-only machine, use the upstream daemon and CLI adapter once
-available. The in-process publisher and companion are then unnecessary.
+For a widget-only machine, use the upstream daemon and CLI adapter.
+The in-process publisher and companion are then unnecessary.
 For the full board, keep the companion and its existing publisher. Do not
 start a second CLI poller for those projects. The registry carries no
 lineage, request choices, PR snapshots or acknowledgement history. An open
@@ -91,12 +91,12 @@ steps to roll back. No profile or service change is made by the comparison.
 
 ### Reproduce the comparison
 
-Build the fork daemon on Linux, then pass the adapter from a checkout of
-the PR or merged upstream tree. Only use a trusted module.
+Build the fork daemon on Linux. The comparison uses the merged adapter in
+this checkout by default.
 
 ```sh
 cargo build --locked -p masterhubd
-node tools/compare-t3.mjs ../openmasterhub-t3/integrations/t3/source.mjs
+node tools/compare-t3.mjs
 ```
 
 The simulator accepts a JSON line containing `"sessions"` to inspect its
