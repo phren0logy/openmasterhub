@@ -72,18 +72,32 @@ can take several seconds. A pending user request takes priority over background 
 with the default urgent sort. Disconnecting removes the T3 entry; independent hook
 sessions remain available. Removing `--t3` disables discovery and the attention inbox.
 
-**T3 attention inbox**. When a question reaches the front, the hub opens the
-linked T3 thread for context. The dial shows the question and the top row mirrors
-up to five choices, numbered left to right in T3 order. Press a key to answer,
-turn the dial to reopen the thread or press the dial to leave it for T3 and move
-on. A direct OpenMasterHUB `ask` takes priority and opens its thread automatically
+**T3 attention inbox**. With `--t3`, the inbox follows pending requests in
+all projects on the local T3 server, even when a thread has no connected
+session widget. It also includes linked workflow questions. Human requests
+(including approvals that need the desktop) come before proposed plans.
+Within each group the oldest comes first. The dial caption shows a short
+project name, age and remaining count, including this card. Age starts at
+the request timestamp, or at first observation if unavailable. The caption
+is a snapshot taken when the card opens. An unmatched project displays **T3**.
+
+A new arrival waits until you finish the current card. A removed or replaced
+request cancels its card, including any confirmation. For detailed questions
+the hub opens the matching thread. Turn the dial to reopen it. The top row
+shows up to five numbered choices in T3 order. Press a choice to review it,
+then press **Send** on a different key to submit. **Cancel** or a dial press
+leaves the request for the desktop and moves on. If any label exceeds 36
+characters or contains control characters, the entire question stays on the
+desktop. **Open T3** only navigates.
+
+A direct OpenMasterHUB `ask` takes priority and opens its thread automatically
 for long questions or labels. Short direct questions stay on the hub until you
 turn the dial. The next queued question waits for the dial.
 
 Native answers require one live, single-select question. The service rechecks
-the request and options before submitting the original value to that request ID.
-Approvals, free text, multi-select and bundled questions stay in T3. An **Open T3**
-key only navigates. Workflow questions need a linked environment and thread.
+the thread, run, request and options before submitting the original value
+to that request ID. Approvals, free text, multi-select and bundled questions
+stay in T3. Workflow questions need a linked environment and thread.
 The service checks `t3 workflow questions --json` every 15 seconds and rechecks
 the question before signaling its run and wait name. Questions requiring a
 reason or more than five options open for desktop input.
@@ -92,7 +106,7 @@ For native questions, the service uses T3's local protocol v2. It reads a bounde
 thread snapshot, which can include conversation text, from the loopback server in
 `$T3CODE_HOME/userdata/server-runtime.json` (default base `~/.t3`). It obtains
 one-minute T3 sessions with orchestration read access, adding operate access only
-for a physical selection. Tokens stay in memory. A missing or incompatible API
+after physical confirmation. Tokens stay in memory. A missing or incompatible API
 leaves the question for T3. No keystrokes or chat messages are sent.
 
 ### T3 board

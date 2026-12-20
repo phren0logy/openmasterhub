@@ -93,7 +93,9 @@ fn question(thread: &Thread, snapshot: &Value, request: &str) -> Option<Item> {
         .as_array()?
         .iter()
         .find(|entry| entry["type"] == "user_input_request" && entry["requestId"] == request)?;
-    let [single] = prompt["questions"].as_array()?.as_slice() else { return None };
+    let [single] = prompt["questions"].as_array()?.as_slice() else {
+        return None;
+    };
     if single["multiSelect"] == true || prompt["responseMode"] == "message" || single["id"].as_str()?.is_empty() {
         return None;
     }
@@ -110,7 +112,7 @@ fn question(thread: &Thread, snapshot: &Value, request: &str) -> Option<Item> {
         thread.link.clone(),
         single["question"].as_str()?,
         options,
-        super::inbox::Target::Native(thread.id.clone(), request.to_owned(), single.clone()),
+        super::inbox::Target::Native(thread.id.clone(), request.to_owned(), thread.run.clone(), single.clone()),
     )
 }
 
@@ -118,7 +120,9 @@ pub(super) fn read(thread: &Thread) -> Vec<Item> {
     if thread.requests.is_empty() {
         return vec![];
     }
-    let Some(data) = server().and_then(|addr| snapshot(thread, addr, &token(false)?)) else { return vec![] };
+    let Some(data) = server().and_then(|addr| snapshot(thread, addr, &token(false)?)) else {
+        return vec![];
+    };
     thread.requests.iter().filter_map(|id| question(thread, &data, id)).collect()
 }
 
@@ -146,9 +150,11 @@ fn dispatch(addr: SocketAddr, token: &str, payload: Value) -> Option<()> {
 }
 
 pub(super) fn answer(item: &Item, value: &str, command_id: &str) -> Option<()> {
-    let super::inbox::Target::Native(id, request, _) = &item.target else { return None };
+    let super::inbox::Target::Native(id, request, run, _) = &item.target else {
+        return None;
+    };
     let thread = super::lookup(id, 0)?;
-    if !thread.requests.contains(request) || thread.link != item.link {
+    if &thread.run != run || !thread.requests.contains(request) || thread.link != item.link {
         return None;
     }
     let addr = server()?;
@@ -159,7 +165,9 @@ pub(super) fn answer(item: &Item, value: &str, command_id: &str) -> Option<()> {
 }
 
 fn response(thread: &Thread, data: &Value, item: &Item, value: &str, command_id: &str) -> Option<Value> {
-    let super::inbox::Target::Native(id, request, single) = &item.target else { return None };
+    let super::inbox::Target::Native(id, request, _, single) = &item.target else {
+        return None;
+    };
     if question(thread, data, request)? != *item || !item.options.iter().any(|(_, key)| key == value) {
         return None;
     }
@@ -226,6 +234,9 @@ mod tests {
             *changed["projection"].pointer_mut(path).unwrap() = change;
             assert!(response(&thread, &changed, &item, "keep", "command").is_none(), "{path}");
         }
+        let mut restarted = thread.clone();
+        restarted.run = Some("different-run".into());
+        assert!(response(&restarted, &data, &item, "keep", "command").is_none());
         let mut multi = data.clone();
         multi["projection"]["turnItems"][0]["questions"][0]["multiSelect"] = true.into();
         assert!(question(&thread, &multi, "pending").is_none());
