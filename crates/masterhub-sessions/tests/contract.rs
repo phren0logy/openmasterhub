@@ -120,7 +120,7 @@ fn stale_and_coalesced_transfers_do_not_activate() {
 fn versions_instances_and_message_limits() {
     let mut r = Registry::default();
     let [mut reg, mut req] = messages(T3);
-    reg["params"]["version"] = json!(2);
+    reg["params"]["version"] = json!(3);
     assert!(send(&mut r, FIRST, &reg)["error"].is_string());
     load(&mut r, FIRST, T3);
     reg["params"]["version"] = json!(1);
@@ -192,4 +192,40 @@ fn accept_the_limit_and_reject_one_extra_row() {
         .push(json!({"id":"extra","title":"Another","state":"idle"}));
     assert_eq!(send(&mut r, FIRST, &req)["error"], "too many sessions");
     assert_eq!(r.rows().count(), MAX_SESSIONS);
+}
+
+#[test]
+fn full_depth_tree_is_iterative_and_failed_updates_do_not_rebind_a_key() {
+    let mut r = Registry::default();
+    let [mut reg, _] = messages(T3);
+    reg["params"]["version"] = json!(TREE_VERSION);
+    let lease = send(&mut r, FIRST, &reg)["result"]["lease"].clone();
+    let rows: Vec<_> = (0..MAX_SESSIONS)
+        .rev()
+        .map(|n| {
+            json!({
+                "id": n.to_string(), "state":"running", "title":"Build", "project_id":"p",
+                "parent_id": n.checked_sub(1).map(|v| v.to_string())
+            })
+        })
+        .collect();
+    let mut req = json!({"id":2,"method":"replace_session_tree","params":{
+        "lease":lease,"revision":1,"sessions":rows
+    }});
+    assert_eq!(send(&mut r, FIRST, &req)["result"]["revision"], 1);
+    for (n, row) in r.rows().enumerate() {
+        assert_eq!(row.session.id, n.to_string());
+        assert_eq!(row.depth, n);
+    }
+    let now = Instant::now();
+    let mut display = Display::default();
+    let ticket = display.begin(r.rows().last().unwrap().binding);
+    display.written(&ticket, now);
+    req["params"]["revision"] = json!(2);
+    req["params"]["sessions"][MAX_SESSIONS - 1]["parent_id"] = json!("2");
+    assert!(send(&mut r, FIRST, &req)["error"].is_string());
+    assert_eq!(r.press(&display, after(now)).unwrap().1.session_id, "1023");
+    req["params"]["sessions"] = json!([]);
+    assert_eq!(send(&mut r, FIRST, &req)["result"]["revision"], 2);
+    assert!(r.press(&display, after(now)).is_none());
 }

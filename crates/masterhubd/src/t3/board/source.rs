@@ -1,7 +1,7 @@
 use super::super::companion::valid_link;
 use super::{Board, Entry, State, digest, valid_id};
-use masterhub_sessions::{MAX_SESSIONS, Session, State as SessionState};
-use std::collections::BTreeSet;
+use masterhub_sessions::{MAX_SESSIONS, TreeSession, State as SessionState};
+use std::collections::{BTreeMap, BTreeSet};
 
 // T3 allows 1024 bytes. '~' cannot start a native ID, so a compact ID
 // never aliases a short native one. Never interpret a compact ID as a URL.
@@ -67,11 +67,48 @@ impl Board {
         Some((environment.filter(|env| valid_id(env))?, entries))
     }
 
-    pub(crate) fn source(&self) -> Option<(String, Vec<Session>)> {
+    pub(crate) fn source(&self) -> Option<(String, Vec<TreeSession>)> {
         let (environment, entries) = self.source_entries()?;
+        // Resolve only edges within the published slice. A provider may omit a
+        // settled parent or truncate the tree. Break cycles before publication.
+        let projects: BTreeMap<_, _> = entries.iter().map(|(e, _)| (&e.id, &e.project)).collect();
+        let mut parents = BTreeMap::new();
+        for (entry, _) in &entries {
+            if let Some(parent) = &entry.parent
+                && projects.get(parent) == Some(&&entry.project)
+            {
+                parents.insert(&entry.id, parent);
+            }
+        }
+        let mut done = BTreeSet::new();
+        for (entry, _) in &entries {
+            let mut path = BTreeSet::new();
+            let mut id = &entry.id;
+            while !done.contains(id) {
+                if !path.insert(id) {
+                    parents.remove(id);
+                    break;
+                }
+                let Some(parent) = parents.get(id) else { break };
+                id = parent;
+            }
+            done.extend(path);
+        }
         let sessions = entries
             .into_iter()
-            .map(|(entry, state)| Session { id: source_id(&entry.id), title: title(&entry.title), state })
+            .map(|(entry, state)| TreeSession {
+                id: source_id(&entry.id), title: title(&entry.title), state,
+                project_id: Some(digest(&entry.project)),
+                parent_id: parents.get(&entry.id).map(|id| source_id(id)),
+                activity: Some(match state {
+                    SessionState::Running => "Working",
+                    SessionState::Waiting => "Needs input",
+                    SessionState::Blocked => "Dependency",
+                    SessionState::Idle => "Idle",
+                    SessionState::Completed => "Finished",
+                    SessionState::Failed => "Failed",
+                }.into()),
+            })
             .collect();
         Some((source_id(environment), sessions))
     }

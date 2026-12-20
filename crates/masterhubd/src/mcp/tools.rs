@@ -1096,6 +1096,7 @@ fn face_and(actions: &[(&str, Value)]) -> Map<String, Value> {
                 "slot": { "type": "integer", "minimum": 0, "maximum": 255, "description": "Session slot, 0 = first" },
                 "provider": { "type": "string" },
                 "instance": { "type": "string" },
+                "project_id": { "type": "string", "description": "agent_session: exact project ID from a v2 source" },
                 "view": { "enum": ["all", "recent", "attention"] },
                 "navigate": { "type": "boolean", "description": "agent_session: press to navigate with the publishing client" },
                 "show": { "type": "string", "enum": ["scene", "record", "stream", "replay", "virtualcam", "mute"], "description": "obs: what to show; lit while on. scene: the program scene, or with name lit while that scene is live" },

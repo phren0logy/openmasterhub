@@ -8,6 +8,7 @@ use std::sync::mpsc::SyncSender;
 pub(super) struct Filter {
     provider: Option<String>,
     instance: Option<String>,
+    project_id: Option<String>,
     view: SessionView,
 }
 
@@ -18,6 +19,7 @@ impl Filter {
             .filter(|r| {
                 self.provider.as_deref().is_none_or(|p| p == r.provider)
                     && self.instance.as_deref().is_none_or(|i| i == r.instance)
+                    && self.project_id.as_deref().is_none_or(|p| Some(p) == r.project_id)
                     && match self.view {
                         SessionView::All => true,
                         SessionView::Recent => r.visited.is_some(),
@@ -43,8 +45,8 @@ pub(super) struct Sources {
 
 impl Sources {
     pub(super) fn card(&self, widget: &Widget, colors: &StatusLeds) -> Option<(LiveData, Option<Binding>)> {
-        let Widget::AgentSession { provider, instance, view, slot, navigate } = widget else { return None };
-        let filter = Filter { provider: provider.clone(), instance: instance.clone(), view: *view };
+        let Widget::AgentSession { provider, instance, project_id, view, slot, navigate } = widget else { return None };
+        let filter = Filter { provider: provider.clone(), instance: instance.clone(), project_id: project_id.clone(), view: *view };
         let rows = filter.rows(&self.registry);
         let start = self.offsets.get(&filter).copied().unwrap_or(0).min(rows.len().saturating_sub(1));
         let row = rows.get(start + usize::from(*slot))?;
@@ -55,8 +57,12 @@ impl Sources {
         };
         let card = LiveData::Card {
             caption: row.label.into(),
-            name: row.session.title.clone(),
-            sub: format!("{:?}", row.session.state),
+            name: match row.depth {
+                0 => row.session.title.clone(),
+                1 => format!("› {}", row.session.title),
+                n => format!("›{n} {}", row.session.title),
+            },
+            sub: row.activity.map(str::to_owned).unwrap_or_else(|| format!("{:?}", row.session.state)),
             ring,
         };
         Some((card, navigate.then(|| row.binding.clone())))
@@ -81,7 +87,7 @@ impl Controller {
             "dial" if self.picker.is_none() => TARGET_DIAL,
             _ => return false,
         };
-        let Some(Widget::AgentSession { provider, instance, view, navigate, .. }) =
+        let Some(Widget::AgentSession { provider, instance, project_id, view, navigate, .. }) =
             self.face_for(serial, target).and_then(|f| f.widget).map(|w| w.widget)
         else {
             return false;
@@ -90,7 +96,7 @@ impl Controller {
             if self.dial_for(serial).is_some_and(|d| d.cw.is_some() || d.ccw.is_some()) {
                 return false;
             }
-            let filter = Filter { provider, instance, view };
+            let filter = Filter { provider, instance, project_id, view };
             let len = filter.rows(&self.sources.registry).len();
             let offset = self.sources.offsets.entry(filter).or_default();
             *offset = if event == "cw" { (*offset + 1).min(len.saturating_sub(1)) } else { offset.saturating_sub(1) };
@@ -126,13 +132,13 @@ struct BoardLease {
     instance: String,
     lease: u64,
     revision: u64,
-    rows: Vec<masterhub_sessions::Session>,
+    rows: Vec<masterhub_sessions::TreeSession>,
 }
 
 #[cfg(target_os = "linux")]
 impl Controller {
     pub(super) fn sync_board_source(&mut self) {
-        use masterhub_sessions::{Accepted, Method, VERSION};
+        use masterhub_sessions::{Accepted, Method, TREE_VERSION};
         let next = self.board.as_ref().and_then(|b| b.source());
         if self.sources.board.as_ref().is_some_and(|b| next.as_ref().is_none_or(|(id, _)| *id != b.instance)) {
             self.sources.registry.disconnect(BOARD);
@@ -142,7 +148,7 @@ impl Controller {
         let Some((instance, rows)) = next else { return };
         if self.sources.board.is_none() {
             let register = Method::RegisterSessionSource {
-                version: VERSION,
+                version: TREE_VERSION,
                 provider: "t3".into(),
                 instance: instance.clone(),
                 label: "T3 Code".into(),
@@ -155,7 +161,7 @@ impl Controller {
             return;
         }
         let replace =
-            Method::ReplaceSessions { lease: b.lease, revision: b.revision + 1, sessions: rows.clone(), visits: Vec::new() };
+            Method::ReplaceSessionTree { lease: b.lease, revision: b.revision + 1, sessions: rows.clone(), visits: Vec::new() };
         if self.sources.registry.apply(BOARD, replace).is_ok() {
             b.revision += 1;
             b.rows = rows;
@@ -202,7 +208,7 @@ widget = { kind = "agent_session", provider = "opencode", navigate = true }
             let mut msg: masterhub_sessions::Request = serde_json::from_str(line).unwrap();
             match &mut msg.method {
                 Method::RegisterSessionSource { instance: name, .. } => *name = instance.into(),
-                Method::ReplaceSessions { lease: current, .. } => *current = lease,
+                Method::ReplaceSessions { lease: current, .. } | Method::ReplaceSessionTree { lease: current, .. } => *current = lease,
             }
             let (reply, result) = sync_channel(1);
             c.handle(Msg::Source { owner, method: msg.method, events: events.clone(), reply });
@@ -335,5 +341,35 @@ widget = { kind = "agent_session", provider = "opencode", navigate = true }
         c.handle(Msg::T3Board(None));
         assert!(c.sources.registry.rows().all(|r| r.provider == "opencode"));
         assert_eq!(c.shown_status, Some(Status::Attention));
+    }
+
+    #[test]
+    fn project_filters_apply_before_slot_and_preserve_the_child_binding() {
+        let mut sources = Sources::default();
+        let owner = Connection(7);
+        let registry = &mut sources.registry;
+        let accepted = registry.apply(owner, Method::RegisterSessionSource {
+            version: 2, provider: "test".into(), instance: "one".into(), label: "Tests".into(),
+        }).unwrap();
+        let Accepted::Registered { lease, .. } = accepted else { panic!() };
+        let rows = serde_json::json!([
+            {"id":"a","title":"Other","project_id":"q","state":"waiting"},
+            {"id":"child","title":"Test","project_id":"p","parent_id":"root","state":"waiting","activity":"Needs input"},
+            {"id":"root","title":"Build","project_id":"p","state":"running"}
+        ]);
+        registry.apply(owner, Method::ReplaceSessionTree {
+            lease, revision: 1, sessions: serde_json::from_value(rows).unwrap(), visits: vec![],
+        }).unwrap();
+        let widget = |project: &str, view, slot| Widget::AgentSession {
+            provider: Some("test".into()), instance: Some("one".into()), project_id: Some(project.into()),
+            view, slot, navigate: true,
+        };
+        let colors = StatusLeds::default();
+        let (card, binding) = sources.card(&widget("p", SessionView::All, 1), &colors).unwrap();
+        assert!(matches!(card, LiveData::Card { name, sub, .. } if name == "› Test" && sub == "Needs input"));
+        assert_eq!(binding, sources.card(&widget("p", SessionView::Attention, 0), &colors).unwrap().1);
+        assert_ne!(binding, sources.card(&widget("q", SessionView::Attention, 0), &colors).unwrap().1);
+        assert!(sources.card(&widget("other", SessionView::All, 0), &colors).is_none());
+        assert!(sources.card(&widget("p", SessionView::Recent, 0), &colors).is_none());
     }
 }

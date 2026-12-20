@@ -134,6 +134,8 @@ export interface AgentSessionWidget {
   kind: 'agent_session';
   provider?: string;
   instance?: string;
+  /** Exact source project ID, requires session_sources_v2. */
+  project_id?: string;
   /** Zero-based position in the matching sessions. */
   slot?: number;
   view?: 'all' | 'recent' | 'attention';
@@ -492,6 +494,7 @@ export type Capability =
   | 'pin'
   | 'except_setups'
   | 'session_sources_v1'
+  | 'session_sources_v2'
   | 'blink_on_setup'
   | 'knob_volume'
   | 'face_fit'

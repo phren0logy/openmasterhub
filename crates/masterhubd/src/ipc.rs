@@ -213,7 +213,7 @@ pub const CAPABILITIES: &[&str] = &[
     capability::OBS,
     capability::HOMEASSISTANT,
     capability::CONDITIONS,
-    capability::SESSION_SOURCES,
+    capability::SESSION_SOURCES, capability::SESSION_TREES,
     capability::KNOB_MUTE_RED,
     capability::KNOB_MUTE_COLOR,
     capability::MODULE_CONTROLS,
@@ -561,7 +561,7 @@ mod tests {
             capability::CLAIM_DETAILS, capability::WINDOW_TITLES, capability::PAUSE, capability::MODULE_BRIGHTNESS,
             capability::FIRMWARE_UPDATE, capability::OBS, capability::HOMEASSISTANT, capability::CONDITIONS, capability::KNOB_MUTE_RED,
             capability::KNOB_MUTE_COLOR,
-            capability::SESSION_SOURCES,
+            capability::SESSION_SOURCES, capability::SESSION_TREES,
             capability::MODULE_CONTROLS, capability::MODULE_LEDS, capability::BASE_ORIENTATION, capability::MEDIA,
             capability::SESSION_NOTE,
         ];

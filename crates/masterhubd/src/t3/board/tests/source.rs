@@ -1,13 +1,13 @@
 use super::*;
-use masterhub_sessions::{Accepted, Connection, MAX_SESSIONS, Method, Registry, State as Status, VERSION};
+use masterhub_sessions::{Accepted, Connection, MAX_SESSIONS, Method, Registry, State as Status, TREE_VERSION};
 
 fn publish(board: &Board) -> Registry {
     let (instance, sessions) = board.source().unwrap();
     let owner = Connection(42);
     let mut registry = Registry::default();
-    let registration = Method::RegisterSessionSource { version: VERSION, provider: "t3".into(), instance, label: "T3".into() };
+    let registration = Method::RegisterSessionSource { version: TREE_VERSION, provider: "t3".into(), instance, label: "T3".into() };
     let Accepted::Registered { lease, .. } = registry.apply(owner, registration).unwrap() else { panic!() };
-    registry.apply(owner, Method::ReplaceSessions { lease, revision: 1, sessions, visits: vec![] }).unwrap();
+    registry.apply(owner, Method::ReplaceSessionTree { lease, revision: 1, sessions, visits: vec![] }).unwrap();
     assert!(registry.recent().is_empty());
     registry
 }
@@ -111,7 +111,7 @@ fn child(id: &str, parent: &str) -> Value {
 }
 
 #[test]
-fn lineage_stays_local_and_settled_threads_are_excluded() {
+fn only_valid_lineage_is_published_and_settled_threads_are_excluded() {
     let mut board = Board::default();
     let mut fork = child("fork", "root");
     fork["lineage"]["relationshipToParent"] = json!("fork");
@@ -132,6 +132,12 @@ fn lineage_stays_local_and_settled_threads_are_excluded() {
     );
     let registry = publish(&board);
     assert_eq!(registry.rows().count(), 7);
+    let leaf = registry.rows().find(|r| r.session.id == "leaf").unwrap();
+    assert_eq!(leaf.parent_id, Some("root"));
+    assert_eq!(leaf.project_id, Some(digest("p").as_str()));
+    assert_eq!(leaf.depth, 1);
+    assert_eq!(leaf.activity, Some("Working"));
+    assert!(registry.rows().filter(|r| matches!(r.session.id.as_str(), "fork" | "orphan" | "self")).all(|r| r.parent_id.is_none()));
     assert!(board.source_link("old").is_none());
     assert!(board.source_link("leaf").is_some());
 }
