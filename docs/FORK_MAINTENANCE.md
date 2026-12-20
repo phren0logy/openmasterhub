@@ -87,7 +87,7 @@ local Git repositories, restricts Git transport to local files, and substitutes
 recording stubs for npm and Cargo. It exercises clean and conflicting merges,
 base selection, failure propagation, cleanup and checkout preservation.
 
-## Fork inventory after upstream #103, #105 and #107
+## Fork inventory at upstream 2.8.0
 
 Compare trees with `git diff upstream/main HEAD` after fetching. Upstream
 squashes PRs, so commit subjects alone overstate the remaining work.
@@ -99,9 +99,9 @@ squashes PRs, so commit subjects alone overstate the remaining work.
 - The fork adds Codex session tracking and MCP routing, the Linux T3 board,
   inbox and companion, a T3 outage regression test and this merge checker.
   See [T3 source selection](T3_SESSION_SOURCES.md#choosing-a-t3-source).
-- USB recovery is isolated in [#104](https://github.com/hoxton314/openmasterhub/pull/104).
-  Reconcile the Linux recovery module with upstream after merge. Keep the
-  simulated reconnect tests even if the implementation moves upstream.
+- Linux USB recovery shipped upstream in 2.8.0 via [#104](https://github.com/hoxton314/openmasterhub/pull/104).
+  Keep the service's `MASTERHUB_USB_RECOVERY=1` override on affected machines.
+  No fork patch is needed for recovery.
 - Use the merged media outline implementation from #107. The earlier
   `feat/outline-text-over-art` prototype is superseded.
   Leave `outline_color` out of installed configs that reject it.
