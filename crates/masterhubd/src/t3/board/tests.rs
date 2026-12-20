@@ -390,3 +390,87 @@ fn catch_up_opens_the_publishing_thread_for_a_pr() {
     assert_eq!(b.take_preview(Instant::now()).as_deref(), Some("t3code://threads/env/publisher"));
     assert_eq!(b.rows.len(), 1);
 }
+
+#[test]
+fn recent_merges_are_browse_only_and_expire_by_merge_time() {
+    let mut board = Board::default();
+    let mut row = thread("publisher", "running");
+    row["pullRequests"] = json!([pr("failing")]);
+    load(&mut board, vec![row.clone()]);
+    key(&mut board, 2);
+    assert!(board.smart.is_some());
+    let mut merged = row.clone();
+    merged["id"] = json!("owner");
+    merged["pullRequests"][0]["url"] = json!("file:///unsafe");
+    merged["pullRequests"][0]["snapshot"]["state"] = json!("merged");
+    merged["pullRequests"][0]["snapshot"]["mergedAt"] = json!("2026-01-01T00:00:00Z");
+    let now = timestamp(&json!("2026-01-01T01:00:00Z"));
+    let data = snapshot(vec![merged, row]);
+    board.update(Feed::parse(&data, "env", now), None);
+    assert_eq!(board.rows.len(), 1);
+    let item = &board.feed.entries[board.rows[0]];
+    assert_eq!(item.detail, "Merged");
+    assert!(!item.pr_attention());
+    assert!(matches!(board.display(TARGET_DIAL), Some(LiveData::Card {name, sub, ..})
+        if name == "0 open" && sub == "0 alerts · 1 merged"));
+    assert!(matches!(key(&mut board, 5), Action::Open {link, ..} if link == "t3code://threads/env/owner"));
+    assert_eq!(key(&mut board, 10), Action::Ignore);
+    key(&mut board, 3);
+    assert!(board.rows.is_empty());
+    key(&mut board, 2);
+    for time in [now - 3_600_001, now + 23 * 3_600_000] {
+        board.update(Feed::parse(&data, "env", time), None);
+        assert!(board.rows.is_empty());
+    }
+}
+
+#[test]
+fn only_new_watch_remarks_trigger_comment_attention() {
+    let mut board = Board::default();
+    let mut row = thread("publisher", "running");
+    row["pullRequests"] = json!([pr("pending")]);
+    row["pullRequests"][0]["watch"] = json!({
+        "startedAt":"2026-01-01T00:00:00Z", "remarksThrough":"2026-01-01T01:00:00Z", "remarkIds":["one"]
+    });
+    load(&mut board, vec![row.clone()]);
+    key(&mut board, 2);
+    row["pullRequests"][0]["snapshot"]["updatedAt"] = json!("2026-01-02T00:00:00Z");
+    row["pullRequests"][0]["watch"]["wakes"] = json!(2);
+    load(&mut board, vec![row.clone()]);
+    assert!(!board.feed.entries[board.rows[0]].pr_attention());
+    assert!(board.smart.is_none());
+    row["pullRequests"][0]["watch"]["remarkIds"] = json!(["one", "two"]);
+    load(&mut board, vec![row.clone()]);
+    load(&mut board, vec![row.clone()]);
+    assert!(board.feed.entries[board.rows[0]].pr_attention());
+    assert!(matches!(board.display(5), Some(LiveData::Tile {detail, ..}) if detail == "Comments"));
+    let Action::Open { id, .. } = key(&mut board, 10) else { panic!() };
+    board.acknowledge(&id, None);
+    load(&mut board, vec![row.clone()]);
+    assert!(!board.feed.entries[board.rows[0]].pr_attention());
+    assert!(board.smart.is_none());
+    row["pullRequests"][0]["watch"]["remarksThrough"] = json!("2026-01-02T00:00:00Z");
+    row["pullRequests"][0]["watch"]["remarkIds"] = json!(["three"]);
+    load(&mut board, vec![row]);
+    assert!(board.feed.entries[board.rows[0]].pr_attention());
+}
+
+#[test]
+fn pull_alerts_keep_independent_signals_and_sort_first() {
+    let mut board = Board::default();
+    let mut row = thread("publisher", "running");
+    let mut failing = pr("failing");
+    failing["number"] = json!(8);
+    failing["snapshot"]["mergeability"] = json!("conflicting");
+    failing["snapshot"]["reviewDecision"] = json!("changes-requested");
+    failing["snapshot"]["isDraft"] = json!(true);
+    row["pullRequests"] = json!([pr("passing"), failing]);
+    load(&mut board, vec![row]);
+    key(&mut board, 2);
+    let alert = &board.feed.entries[board.rows[0]];
+    assert!(alert.pr_attention());
+    assert_eq!(alert.subtitle, "Fail / Edit / Conflict");
+    assert!(!board.feed.entries[board.rows[1]].pr_attention());
+    dial(&mut board, "cw");
+    assert!(matches!(dial(&mut board, "down"), Action::Open {link, ..} if link.ends_with("/publisher")));
+}

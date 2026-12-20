@@ -125,10 +125,23 @@ acknowledges it locally. **Away** starts a fresh catch-up period and clears
 earlier unread flags. **I'm back** shows changes across all projects.
 Resolved requests, closed PRs and settled threads leave the queue.
 
-**PRs** shows open PRs linked to unsettled threads. The dial shows cached
+**PRs** counts open PRs linked to unsettled threads. Alerts come first.
+**CI fail**, **Changes**, **Conflict** and **Review** indicate failing checks,
+requested changes, a merge conflict and required review. The dial shows cached
 checks, review and mergeability in that order. A question mark means unknown.
 Ready* means the cached checks passed, review was approved and T3 reported a
-clean merge on a non-draft PR. The board never merges or changes a PR.
+clean merge on a non-draft PR.
+
+**Comments** marks new feedback reported by an active T3 watch. A **+** beside
+a failure, conflict or change request means it also has new feedback. The
+first observation of a watch establishes a baseline. Later snapshots must
+advance the watch’s remark timestamp with reported IDs or add IDs at the same
+timestamp. If watch data is absent, ordinary PR activity never triggers this
+indicator. Opening the item acknowledges it locally.
+
+PRs with a recorded merge time in the past 24 hours appear last. They stay
+out of open counts, alerts, Return and Catch up. Pressing a PR opens its
+tracking thread in T3 Code. The board never merges or changes a PR.
 
 **Tree** groups delegated work under its parents. Press a group to see its
 children, then press the dial on the group summary to open the parent.

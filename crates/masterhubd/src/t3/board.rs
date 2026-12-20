@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 pub const PAGE: &str = "T3";
 mod source;
+mod pulls;
+#[cfg(test)]
+use pulls::pr_state;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -61,6 +64,10 @@ struct Entry {
     version: String,
     time: i64,
     pr: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    remarks: Option<pulls::Remarks>,
+    #[serde(skip)]
+    new_comments: bool,
     settled: bool,
 }
 
@@ -70,40 +77,6 @@ fn timestamp(value: &Value) -> i64 {
 
 fn clean(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(120).collect()
-}
-
-fn pr_state(snapshot: &Value) -> (State, String, String) {
-    let checks = match snapshot["checksState"].as_str() {
-        Some("passing") => "Pass",
-        Some("failing") => "Fail",
-        Some("pending") => "Run",
-        _ => "?",
-    };
-    let review = match snapshot["reviewDecision"].as_str() {
-        Some("changes-requested") => "Edit",
-        Some("approved") => "OK",
-        Some("review-required") => "Review",
-        _ => "-",
-    };
-    let merge = match snapshot["mergeability"].as_str() {
-        _ if snapshot["isDraft"] == true => "Draft",
-        Some("mergeable") => "Clean",
-        Some("conflicting" | "conflicts" | "conflict") => "Conflict",
-        _ => "?",
-    };
-    let (state, detail) = match (checks, review, merge) {
-        ("Fail", _, _) => (State::Failed, "CI fail"),
-        (_, "Edit", _) => (State::Changes, "Changes"),
-        (_, _, "Conflict") => (State::Conflict, "Conflict"),
-        (_, _, "Draft") => (State::Idle, "Draft"),
-        ("Run", _, _) => (State::Running, "CI runs"),
-        (_, "Review", _) => (State::Blocked, "Review"),
-        ("Pass", "OK", "Clean") => (State::Approved, "Ready*"),
-        ("Pass", _, _) => (State::Passed, "CI pass"),
-        (_, "OK", _) => (State::Approved, "Approved"),
-        _ => (State::Idle, "Open"),
-    };
-    (state, detail.into(), format!("{checks} / {review} / {merge}"))
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -177,36 +150,13 @@ impl Feed {
                 ),
                 time,
                 pr: false,
+                remarks: None,
+                new_comments: false,
                 settled,
             };
             if !settled && let Some(list) = row["pullRequests"].as_array() {
                 for pr in list {
-                    let snapshot = &pr["snapshot"];
-                    let (Some(repo), Some(number)) = (pr["repository"].as_str(), pr["number"].as_u64()) else { continue };
-                    let key = format!("pr/{}/{repo}/{number}", pr["host"].as_str().unwrap_or("github.com"));
-                    let synced = timestamp(&snapshot["syncedAt"]);
-                    if pulls.get(&key).is_some_and(|(prior, _)| *prior >= synced) {
-                        continue;
-                    }
-                    let (state, detail, subtitle) = pr_state(snapshot);
-                    pulls.insert(
-                        key.clone(),
-                        (
-                            synced,
-                            (snapshot["state"] == "open").then(|| Entry {
-                                id: key,
-                                title: format!("#{number} {}", repo.rsplit('/').next().unwrap_or(repo)),
-                                version: format!("{state:?}:{subtitle}"),
-                                time: timestamp(&snapshot["updatedAt"]).max(synced),
-                                detail,
-                                subtitle,
-                                state,
-                                pr: true,
-                                parent: None,
-                                ..entry.clone()
-                            }),
-                        ),
-                    );
+                    pulls::collect(&mut pulls, pr, &entry, now);
                 }
             }
             entries.push(entry);
@@ -340,9 +290,10 @@ impl Board {
         if !self.online {
             self.preview = None;
         }
-        if let Some(data) = feed {
+        if let Some(mut data) = feed {
             let prior = self.history.clone();
             self.history.update(&data, jiff::Timestamp::now().as_millisecond());
+            pulls::mark_comments(&self.feed, &mut data, &mut self.history);
             if self.history != prior {
                 self.history.save(path);
             }
@@ -393,14 +344,20 @@ impl Board {
             });
         let active = scoped.clone().filter(|(_, entry)| !entry.settled);
         let radar = active.clone().filter(|(_, entry)| !entry.pr);
-        let pulls = active.clone().filter(|(_, entry)| entry.pr);
+        let pulls = scoped.clone().filter(|(_, entry)| entry.pr);
+        let open = pulls.clone().filter(|(_, entry)| !entry.settled).count();
+        let attention = pulls.clone().filter(|(_, entry)| entry.pr_attention()).count();
         let mut unread: Vec<_> = active.clone().filter_map(|(index, entry)| Some((index, self.history.unread(entry)?))).collect();
         self.smart =
             unread.iter().min_by_key(|(index, time)| (entries[*index].state, std::cmp::Reverse(*time))).map(|(index, _)| *index);
         unread.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
         self.rows = match self.mode {
             Mode::Radar => radar.clone().map(|(index, _)| index).collect(),
-            Mode::Pulls => pulls.clone().map(|(index, _)| index).collect(),
+            Mode::Pulls => {
+                let mut rows: Vec<_> = pulls.map(|(index, _)| index).collect();
+                rows.sort_by_key(|&i| (entries[i].settled, !entries[i].pr_attention()));
+                rows
+            }
             Mode::CatchUp => unread.iter().map(|(index, _)| *index).collect(),
             Mode::Tree => scoped
                 .clone()
@@ -437,7 +394,7 @@ impl Board {
         let mut tiles = vec![
             tile("Back", "Main", DIM, false),
             tile("Radar", &radar.clone().count().to_string(), BLUE, self.mode == Mode::Radar),
-            tile("PRs", &pulls.count().to_string(), PURPLE, self.mode == Mode::Pulls),
+            tile("PRs", &open.to_string(), if attention > 0 { RED } else { PURPLE }, self.mode == Mode::Pulls),
             tile("Catch up", &unread.len().to_string(), GOLD, self.mode == Mode::CatchUp),
             tile("Tree", &format!("{} group{}", parents.len(), if parents.len() == 1 { "" } else { "s" }), GREEN, self.mode == Mode::Tree),
         ];
@@ -449,9 +406,9 @@ impl Board {
                 {
                     format!("{children} sub")
                 } else {
-                    entry.detail.clone()
+                    entry.board_detail()
                 };
-                tile(&entry.title, &detail, entry.state.color(), self.selected.is_some() && slot == cursor)
+                tile(&entry.title, &detail, entry.board_color(), self.selected.is_some() && slot == cursor)
             } else {
                 tile("", "", DIM, false)
             };
@@ -466,7 +423,7 @@ impl Board {
         tiles.extend([
             self.smart.map_or_else(
                 || tile("Return", "Clear", DIM, false),
-                |index| tile("Return", &entries[index].detail, entries[index].state.color(), true),
+                |index| tile("Return", &entries[index].board_detail(), entries[index].board_color(), true),
             ),
             if self.history.away { tile("I'm back", "Away", GOLD, true) } else { tile("Away", "Start", DIM, false) },
             if self.path.is_empty() {
@@ -496,7 +453,7 @@ impl Board {
                     .unwrap_or_default();
                 format!("Catch up · {time}")
             } else if entry.pr {
-                format!("PR cache · {}/{}", cursor + 1, self.rows.len())
+                format!("{} · {}/{}", entry.board_detail(), cursor + 1, self.rows.len())
             } else {
                 format!(
                     "{} · {}/{}",
@@ -505,7 +462,7 @@ impl Board {
                     self.rows.len()
                 )
             };
-            card(&caption, &entry.title, &entry.subtitle, entry.state.color())
+            card(&caption, &entry.title, &entry.subtitle, entry.board_color())
         } else {
             match self.mode {
                 Mode::Radar => LiveData::Radar {
@@ -520,7 +477,12 @@ impl Board {
                         BLUE
                     },
                 },
-                Mode::Pulls => card(project, &format!("{} open", self.rows.len()), "Cached CI / review / merge", PURPLE),
+                Mode::Pulls => card(
+                    project,
+                    &format!("{open} open"),
+                    &format!("{attention} alerts · {} merged", self.rows.len() - open),
+                    if attention > 0 { RED } else { PURPLE },
+                ),
                 Mode::CatchUp => card(project, &format!("{} new", unread.len()), "Newest first", GOLD),
                 Mode::Tree => card(
                     project,
@@ -562,6 +524,9 @@ impl Board {
     pub fn acknowledge(&mut self, id: &str, path: Option<&Path>) {
         if let Some((_, unread, _)) = self.history.observations.get_mut(&digest(id)) {
             *unread = false;
+            if let Some(entry) = self.feed.entries.iter_mut().find(|entry| entry.id == id) {
+                entry.new_comments = false;
+            }
             self.history.save(path);
             self.rebuild();
         }
@@ -627,6 +592,9 @@ impl Board {
             ("key", 11, "down") => {
                 self.history.away = !self.history.away;
                 if self.history.away {
+                    for entry in &mut self.feed.entries {
+                        entry.new_comments = false;
+                    }
                     for (_, unread, _) in self.history.observations.values_mut() {
                         *unread = false;
                     }
