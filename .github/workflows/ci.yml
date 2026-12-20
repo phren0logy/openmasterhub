@@ -46,6 +46,7 @@ jobs:
       - name: Session source tests
         run: |
           cargo build --locked -p masterhubd
+          npm ci --prefix integrations/t3 --ignore-scripts
           MASTERHUBD_TEST_BIN=target/debug/masterhubd node --test integrations/t3/*.test.mjs integrations/opencode/*.test.js
 
   windows:

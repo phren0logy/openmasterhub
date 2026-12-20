@@ -55,6 +55,7 @@ describes the socket, revisions and activation rules.
 ## Test
 
 ```sh
+npm ci --prefix integrations/t3 --ignore-scripts
 node --test integrations/t3/*.test.mjs integrations/opencode/*.test.js
 # Include isolated Linux daemon tests with no hardware.
 MASTERHUBD_TEST_BIN=target/debug/masterhubd node --test integrations/t3/*.test.mjs integrations/opencode/*.test.js
@@ -64,28 +65,37 @@ The tests use synthetic threads and a simulated opener. No T3 login is required.
 
 ## Cross-machine dashboard
 
-Run with Node 22+ from the repository root. This separate, read-only adapter
-requires a **stdio MCP server** exposing `t3_environment_links` and
-`t3_thread_list`. By default it launches `t3 mcp` on PATH. Check with
-`--once` first.
+Use the [T3 outside-agent connection](https://t3.codes/docs/outside-agents)
+with Node 22+. Copy **MCP URL** in T3 Settings → Sharing & access. Set
+`T3_MCP_URL` to that address. The dashboard connects over Streamable HTTP
+to HTTPS or loopback HTTP at `/mcp`. It never starts a T3 server.
 
 ```sh
-node integrations/t3/machines.mjs --once
+npm ci --prefix integrations/t3 --ignore-scripts
+export T3_MCP_URL='https://your-environment.example/mcp'
+node integrations/t3/machines.mjs --login
+node integrations/t3/machines.mjs --once --names
 node integrations/t3/machines.mjs --terminal
 node integrations/t3/machines.mjs
 ```
 
-Some T3 builds (including the Nightly tested here) only offer `t3 mcp url`
-and print help for `t3 mcp`. On those builds set `T3_MCP_LAUNCHER` to a
-trusted executable that starts a compatible, already authorized local MCP
-stdio bridge. It is invoked without arguments or a shell. The dashboard
-does not open a URL or handle sign-in. Without a working transport it
-shows unknown rows. A connected agent's tools alone do not provide a
-standalone stdio launcher.
+Open the sign-in link on the same machine within five minutes and approve
+**Read only**. The listener binds to loopback for this one callback. The
+client requests only `orchestration:read` and only calls `t3_environment_links`
+and `t3_thread_list`. Use an endpoint with same-origin OAuth discovery and
+registration. Credentials are scoped to the URL and saved as owner-only
+files under `$XDG_STATE_HOME/openmasterhub/t3-machines` (default
+`~/.local/state/openmasterhub/t3-machines`). On expiry without a refresh
+token, or after revoking access in T3, run `--login` again.
+
+Add `--names` to show shortened machine labels on the terminal and hub.
+The default hides names. To use explicit public aliases instead, export
+`T3_MACHINE_ALIASES='{"local":"Desk","012345abcdef":"Laptop"}'` using
+the identifiers from `--once`. Names and aliases never affect routing.
 
 `--once` prints one table and exits with code 1 for unknown or stale data.
 `--terminal` repeats without a daemon. The default repeats and publishes to
-the local v1 socket independently of terminal output. There is a 15-second
+the local v1 socket independently of terminal output. There is a 20-second
 deadline per refresh and a 10-second pause between refreshes. Ctrl+C stops
 both and releases the source. Run one publisher per daemon.
 
@@ -111,10 +121,10 @@ There are no activation routes or recent visits.
   Stale means a previously successful reading could not be refreshed.
   A `links unknown` row signals failed discovery. All three conditions
   clear counts and attention and use the widget's blocked state.
-* The dashboard only prints and publishes generated labels, hashed machine
+* By default the dashboard only prints and publishes generated labels, hashed machine
   identifiers, states and counts. List responses can include private metadata
-  in memory. Child stderr and error details are discarded. No thread reads,
+  in memory. Error details are discarded. No thread reads,
   replies, approvals or changes are requested.
 
-Run `node --test integrations/t3/machines.test.mjs` for synthetic MCP,
+Run `node --test integrations/t3/machines.test.mjs` for loopback OAuth, HTTP MCP,
 failure, privacy and v1 socket tests.

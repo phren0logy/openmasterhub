@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { connect } from './machines-mcp.mjs';
-import { publish, refresh, snapshot, terminal } from './machines.mjs';
+import { aliases, publish, refresh, snapshot, terminal } from './machines.mjs';
 
 const marker = 'synthetic-marker';
 const local = { threadId: 'a', status: 'running', title: marker };
@@ -62,39 +61,6 @@ test('a bad remote page does not suppress local results or become a zero', async
   }
 });
 
-test('stdio initializes, discovers both pages and reads structured and text results', async t => {
-  const client = connect(process.execPath, ['-e', `
-    let ready = false;
-    require('node:readline').createInterface({input: process.stdin}).on('line', line => {
-      const { id, method, params } = JSON.parse(line);
-      function send(result) { console.log(JSON.stringify({jsonrpc:'2.0', id, result})); }
-      if (method === 'initialize') return send({ protocolVersion: params.protocolVersion });
-      if (method === 'notifications/initialized') return ready = true;
-      if (!ready) process.exit(1);
-      if (method === 'tools/list') return send(params.cursor
-        ? { tools: [{name:'t3_thread_list'}] }
-        : { tools: [{name:'t3_environment_links'}], nextCursor:'more' });
-      if (method !== 'tools/call') process.exit(1);
-      if (params.name === 't3_environment_links')
-        return send({ structuredContent: { links: [{ environmentId:'peer', status:'reachable' }] } });
-      if (params.name !== 't3_thread_list') process.exit(1);
-      if (params.arguments.environmentId) return send({ isError:true });
-      send({ content:[{type:'text',text:JSON.stringify({threads:[]})}] });
-    });
-  `]);
-  t.after(client.close);
-  const rows = await refresh(await client.discover());
-  assert.deepEqual(rows.map(r => r.status), ['online', 'unknown']);
-});
-
-test('hung and malformed launchers fail without forwarding output', async () => {
-  for (const code of ['setInterval(()=>{}, 1000)', 'console.log("synthetic-marker")']) {
-    const client = connect(process.execPath, ['-e', code], 300);
-    await assert.rejects(client.discover(), { message: 'MCP unavailable' });
-    client.close();
-  }
-});
-
 test('v1 replaces a waiting machine with an offline row', { timeout: 3000 }, async t => {
   const { createServer } = await import('node:net');
   const { createInterface } = await import('node:readline');
@@ -140,4 +106,15 @@ test('v1 replaces a waiting machine with an offline row', { timeout: 3000 }, asy
     } });
   });
   assert.deepEqual(states, ['waiting', 'blocked']);
+});
+
+test('machine labels require opt-in and aliases never change IDs', async () => {
+  const call = async name => name === 't3_environment_links' ? links('reachable') : list(local);
+  const rows = await refresh(call, [], true);
+  assert.equal(rows[1].alias, marker.slice(0, 12));
+  const label = aliases('{"local":"Desk"}');
+  assert.match(terminal(label(rows)), /Desk/);
+  assert.equal(snapshot(label(rows)).data.sessions[0].title, 'Desk 1 active 0 ask');
+  assert.equal(snapshot(label(rows)).data.sessions[0].id, '0-local');
+  assert.throws(() => aliases('{"local":"bad/path"}'));
 });
