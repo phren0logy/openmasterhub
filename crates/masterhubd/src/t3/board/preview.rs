@@ -104,7 +104,7 @@ fn export_board() {
         variant.status.ready = Color::parse(ready).unwrap();
         variant.status.attention = Color::parse(attention).unwrap();
         let alt = bake(&variant, Color::parse(background));
-        for field in ["states", "desktop", "question"] {
+        for field in ["states", "desktop", "question", "inbox"] {
             assert_eq!(data[field], alt[field]);
         }
         let frames = alt["frames"].as_array().unwrap();
@@ -238,28 +238,37 @@ fn bake(config: &Config, background: Option<Color>) -> Value {
         DIAL_SIZE,
     ));
     let choices = ["Run tests", "Review", "Skip"];
-    let mut ask = Ask::new(
+    let ask = Ask::new(
         "What should I do before merging?".into(),
         choices.iter().map(|s| (s.to_string(), None)).collect(),
         config.font.clone(),
     )
     .unwrap();
-    ask.ring = config.status.attention;
-    let question: Vec<_> = (0..5)
-        .chain([TARGET_DIAL])
-        .map(|i| {
-            let label = if i == TARGET_DIAL {
-                &ask.question
-            } else {
-                choices.get(i as usize).copied().unwrap_or("")
-            };
-            atlas.add(
-                label.into(),
-                ask::render_target(&ask, &renderer, i, 0).unwrap(),
-            )
-        })
+    let mut render_card = |mut card: Ask| -> Vec<usize> {
+        card.ring = config.status.attention;
+        (0..5)
+            .chain([TARGET_DIAL])
+            .map(|i| {
+                let label = if i == TARGET_DIAL {
+                    card.question.as_str()
+                } else {
+                    card.choices
+                        .get(i as usize)
+                        .map_or("", |choice| choice.0.as_str())
+                };
+                atlas.add(
+                    label.into(),
+                    ask::render_target(&card, &renderer, i, 0).unwrap(),
+                )
+            })
+            .collect()
+    };
+    let question = render_card(ask);
+    let inbox: Vec<_> = crate::t3::inbox::preview_cards()
+        .into_iter()
+        .map(render_card)
         .collect();
-    json!({"states":graph,"frames":atlas.frames,"desktop":desktop,"question":question})
+    json!({"states":graph,"frames":atlas.frames,"desktop":desktop,"question":question,"inbox":inbox})
 }
 
 fn write_preview(data: Value) {

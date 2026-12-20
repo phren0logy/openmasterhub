@@ -274,6 +274,27 @@ fn queue(feed: &Feed, native: &[(Item, Option<i64>, bool)], workflows: &[Item], 
     entries
 }
 
+#[cfg(test)]
+pub(super) fn preview_cards() -> Vec<Ask> {
+    let entry = Entry {
+        item: Item::new(
+            String::new(), "Which tests should run?",
+            ["Unit", "Browser", "Both"].map(|s| (s.into(), s.into())).to_vec(),
+            Target::Workflow(Value::Null),
+        ).unwrap(),
+        since: 0,
+        project: "Hub".into(),
+        plan: false,
+    };
+    let card = entry.card(1, 420_000);
+    let mut cards = Vec::new();
+    for (label, _) in &card.choices {
+        cards.push(confirmation(&card, &entry.item, label).unwrap());
+    }
+    cards.insert(0, card);
+    cards
+}
+
 fn confirmation(card: &Ask, item: &Item, label: &str) -> Option<Ask> {
     let index = card.choices.iter().position(|(text, _)| text == label)?;
     let selected = &item.options.get(index)?.0;

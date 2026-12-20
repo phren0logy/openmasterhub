@@ -31,6 +31,10 @@ sharing. Config paths, actions, credentials and real sessions are excluded.
 - Play starts a scenario from the initial board state with your layout and
   themes. Stop leaves the current step available to explore. Reset cancels
   playback and restores the initial board, layout, themes and sample levels.
+- Radar prioritizes the sample decision and failing PR. Press Radar again to
+  pin the standard view. Inbox uses real T3 selection and confirmation images.
+  Choose an answer, then press Send on a different key. Cancel leaves the
+  question unanswered. The sample never connects to T3.
 - Question overlays the first five logical keys and dial with a sample prompt. Sleep blanks
   the displays and consumes the next button press. These overlays run locally
   in the browser. Desktop widgets, three knobs and five faders are illustrative.

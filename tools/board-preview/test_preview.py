@@ -55,6 +55,20 @@ with sync_playwright() as driver:
     key(7)
     assert "Would open #42" in text("#description")
     reset()
+    for choice in range(3):
+        page.click("#inbox")
+        key(choice)
+        assert text("#mode") == "Confirm answer"
+        key(choice)
+        if choice == 2:
+            assert text("#mode") == "Confirm answer"
+            key(0)
+        assert text("#description") == "Left for T3"
+        page.click("#inbox")
+        key(choice)
+        key(0 if choice == 1 else 1)
+        assert text("#description").startswith("Simulated answer")
+    reset()
     page.click("#zoom")
     key(2)
     assert "PRs" in text("#name") and "Radar" in text("#mode")
@@ -174,5 +188,9 @@ with sync_playwright() as driver:
     assert "Complete" in text("#progress") and "Would open" in text("#description")
     reset()
     assert "PRs" in keys.nth(2).get_attribute("aria-label")
+    page.select_option("#scenario", "T3 inbox")
+    page.click("#play")
+    page.clock.run_for(3000)
+    assert "Complete" in text("#progress") and "Browser" in text("#description")
     assert not issues, issues
     browser.close()

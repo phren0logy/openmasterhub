@@ -476,7 +476,7 @@
     <nav aria-label="Preview controls">
       <div class="tools"><button id="desktop">Desktop</button><button id="board">T3 board</button></div>
       <div class="tools">
-        <button id="ask">Question</button><button id="sleep">Sleep</button
+        <button id="inbox">Inbox</button><button id="ask">Question</button><button id="sleep">Sleep</button
         ><button id="flip">Swap sides</button><button id="reset">Reset</button>
       </div>
     </nav>
@@ -646,8 +646,9 @@
         const [screens, , mode] = data.states[state];
         frames = [...(home ? data.desktop : screens)];
         if (asking) {
-          frames.splice(0, 5, ...data.question.slice(0, 5));
-          frames[15] = data.question[5];
+          const card = asking === true ? data.question : data.inbox[asking - 1];
+          frames.splice(0, 5, ...card.slice(0, 5));
+          frames[15] = card[5];
         }
         if (!$('reference').hidden)
           originals.forEach((img, k) => {
@@ -673,14 +674,15 @@
         $('mode').textContent = asleep
           ? 'Sleeping'
           : asking
-            ? 'Agent question'
+            ? (asking === true ? 'Agent question' : asking === 1 ? 'T3 inbox' : 'Confirm answer')
             : home
               ? 'Desktop · Main'
               : 'T3 Code / ' + (mode === 'CatchUp' ? 'Catch up' : mode);
         for (const [id, on] of [
           ['desktop', home],
           ['board', !home],
-          ['ask', asking],
+          ['ask', asking === true],
+          ['inbox', typeof asking === 'number'],
           ['sleep', asleep],
         ])
           $(id).setAttribute('aria-pressed', on);
@@ -691,7 +693,7 @@
             ? 'Select any key or the dial to enlarge its display.'
             : note ||
               (asking
-                ? 'Choose an answer or press the dial to dismiss.'
+                ? (asking > 1 ? 'Send confirms your choice. Cancel leaves it in T3.' : 'Choose an answer or press the dial to dismiss.')
                 : home
                   ? 'Press Threads to return to the board.'
                   : 'Turn the dial to browse. Press a key or the dial to simulate opening a thread.');
@@ -724,7 +726,23 @@
       function activate(k) {
         focus = 15;
         if (asking && (k < 5 || k === 15 || k === 16 || k === 17)) {
-          if (k === 16 || k === 17 || k === 3 || k === 4) return;
+          if (k === 16 || k === 17) {
+            if (asking === 1) draw('Would open the T3 thread');
+            return;
+          }
+          if (k !== 15 && label(layout.indexOf(k)) === 'Empty') return;
+          if (asking === 1 && k < 5) {
+            asking = k + 2;
+            draw();
+            return;
+          }
+          if (asking > 1 && k < 5) {
+            const choice = data.frames[data.inbox[0][asking - 2]][0];
+            const send = label(layout.indexOf(k)) === 'Send';
+            asking = false;
+            draw(send ? 'Simulated answer · ' + choice : 'Left for T3');
+            return;
+          }
           const note = k === 15 ? 'Question dismissed' : 'Simulated answer · ' + label(layout.indexOf(k));
           asking = false;
           draw(note);
@@ -787,10 +805,18 @@
           draw();
         }
       };
+      $('inbox').onclick = () => {
+        if (!wake()) {
+          magnify(false);
+          asking = typeof asking === 'number' ? false : 1;
+          focus = 15;
+          draw();
+        }
+      };
       $('ask').onclick = () => {
         if (!wake()) {
           magnify(false);
-          asking = !asking;
+          asking = asking !== true;
           focus = 15;
           draw();
         }
@@ -819,6 +845,11 @@
           ['Catch up', 3],
           ['Next thread', 17],
           ['Open thread', 15],
+        ],
+        'T3 inbox': [
+          ['Request', () => { asking = 1; draw(); }],
+          ['Choose Browser', 1],
+          ['Send', 0],
         ],
         'Agent question': [
           [
