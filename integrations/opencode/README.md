@@ -1,6 +1,6 @@
 # OpenCode V2 TUI session source
 
-This experimental plugin implements the session sources v1 contract
+This experimental plugin implements the session sources contract
 over the existing local Unix socket. It needs a daemon advertising
 `session_sources_v1`. It uses the TUI's V2 client and Solid router. No server
 plugin, package installation, separate listener or OpenCode credentials are needed.
@@ -53,6 +53,25 @@ The TUI supplies `@opencode/plugin/tui` and `solid-js`. The plugin connects to
 Use a trusted private runtime directory. A random instance survives reconnects
 for the life of each TUI. Set a distinct, non-secret instance name per TUI
 for stable identity across restarts. Duplicate live registrations are rejected.
+
+## Session trees
+
+By default a family of delegated sessions is one row, so a child's question
+appears on its root. Set `OPENMASTERHUB_OPENCODE_TREES=1` before starting the
+TUI to publish each child as its own row, linked to its parent. Pressing a
+child opens that child.
+
+This needs a daemon advertising `session_sources_v2`
+([protocol](../../docs/SESSION_SOURCES.md#optional-session-trees-v2)). With an
+older daemon the plugin publishes the grouped rows.
+
+- `project_id` is the same kind of truncated hash as the session IDs, taken from
+  the root's project ID, or its directory if it has none. Rows with neither have
+  no project ID.
+- `activity` is `Needs input` or `Working`, and is omitted for other states.
+- At the 1,024-row limit, sessions waiting for input come first, then recent
+  visits, then the newest. A child whose parent did not fit becomes a root.
+- Visits belong to the session that was opened, not to its root.
 
 ## Behavior and limits
 

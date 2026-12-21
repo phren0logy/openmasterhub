@@ -55,3 +55,21 @@ test('repeated pagination cursor fails the entire poll', async () => {
   client.session.list = async () => ({ data: [], cursor: { next: 'loop' } });
   await assert.rejects(snapshot(client, new Map(), new AbortController().signal), /cursor/);
 });
+
+test('tree projection keeps project, visits and routes private and promotes retained children', async () => {
+  const { client, rows } = fixture();
+  rows[0].directory = '/PRIVATE/repo';
+  const read = () => snapshot(client, new Map([['nested', 10]]), new AbortController().signal, true);
+  const { data, routes } = await read();
+  const child = data.sessions.find(s => s.id === opaque('nested'));
+  assert.equal(child.project_id, opaque('/PRIVATE/repo'));
+  assert.equal(child.parent_id, opaque('task'));
+  assert.equal(routes.get(child.id), 'nested');
+  assert.deepEqual(data.visits, [{ session_id: child.id, at_ms: 10 }]);
+  assert.doesNotMatch(JSON.stringify(data), /PRIVATE|nested|build|task/);
+  rows.push(...Array.from({ length: 1024 }, (_, i) => ({ id: 'row-' + i, time: { created: 100 } })));
+  const full = (await read()).data.sessions;
+  assert.equal(full.length, 1024);
+  assert.equal(full.find(s => s.id === opaque('task')).parent_id, undefined);
+  assert.equal(full.find(s => s.id === opaque('nested')).parent_id, opaque('task'));
+});

@@ -80,12 +80,18 @@ function indexRoots(rows) {
   return roots;
 }
 
-export async function snapshot(client, visits, signal) {
+function stateOf({ waiting, running, blocked }, outcome) {
+  return waiting ? 'waiting' : running ? 'running' : blocked ? 'blocked'
+    : outcome === 'succeeded' ? 'completed' : outcome === 'failed' ? 'failed' : 'idle';
+}
+
+export async function snapshot(client, visits, signal, tree = false) {
   const options = { signal };
   const [rows, active, pending] = await Promise.all([
     listSessions(client, options), client.session.active(options), pendingSessions(client, options),
   ]);
   const roots = indexRoots(rows);
+  if (tree) return expand(rows, roots, active, pending, visits);
   const families = new Map();
   for (const [id, root] of roots) {
     if (!root) continue;
@@ -109,14 +115,42 @@ export async function snapshot(client, visits, signal) {
   const data = { sessions: [], visits: [] };
   for (const family of ordered) {
     if (!keep.has(family)) continue;
-    const { root, waiting, running, blocked, at } = family;
-    const outcome = rows.get(root).outcome;
-    const state = waiting ? 'waiting' : running ? 'running' : blocked ? 'blocked'
-      : outcome === 'succeeded' ? 'completed' : outcome === 'failed' ? 'failed' : 'idle';
+    const { root, at } = family;
+    const state = stateOf(family, rows.get(root).outcome);
     const id = opaque(root);
     routes.set(id, root);
     data.sessions.push({ id, title: 'Session ' + id.slice(0, 8), state });
     if (at !== undefined) data.visits.push({ session_id: id, at_ms: at });
+  }
+  return { data, routes };
+}
+
+// A bounded tree may lose a parent at the cutoff. Promote the retained child
+// rather than dropping a pending request or pointing outside the snapshot.
+function expand(rows, roots, active, pending, visits) {
+  const ids = [...rows.keys()].filter(id => roots.get(id));
+  ids.sort((a, b) => Number(pending.has(b)) - Number(pending.has(a))
+    || (visits.get(b) ?? 0) - (visits.get(a) ?? 0)
+    || (rows.get(b).time?.created ?? 0) - (rows.get(a).time?.created ?? 0)
+    || a.localeCompare(b));
+  const keep = new Set(ids.slice(0, LIMIT));
+  const routes = new Map();
+  const data = { sessions: [], visits: [] };
+  for (const key of keep) {
+    const id = opaque(key);
+    const { parentID, outcome } = rows.get(key);
+    const root = rows.get(roots.get(key));
+    const project = root.projectID ?? root.directory;
+    const type = active[key]?.type;
+    const state = stateOf({ waiting: pending.has(key), running: type === 'running', blocked: type === 'blocked' }, outcome);
+    const session = { id, title: 'Session ' + id.slice(0, 8), state };
+    if (typeof project === 'string' && project) session.project_id = opaque(project);
+    if (keep.has(parentID)) session.parent_id = opaque(parentID);
+    if (state === 'waiting') session.activity = 'Needs input';
+    if (state === 'running') session.activity = 'Working';
+    data.sessions.push(session);
+    routes.set(id, key);
+    if (visits.has(key)) data.visits.push({ session_id: id, at_ms: visits.get(key) });
   }
   return { data, routes };
 }
