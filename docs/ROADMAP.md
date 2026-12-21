@@ -36,7 +36,10 @@ identical while other platforms are added.
 
 - **Resume from suspend** (released by 2.1.0, issue 32): on Linux the service notices a resume
   (`CLOCK_BOOTTIME` vs `CLOCK_MONOTONIC`) and 2 s later reconnects every module, because the
-  kernel may reset the keypad without disconnecting it. Not detected on Windows yet.
+  kernel may reset the keypad without disconnecting it. On Windows (issue 120: the dial and roller
+  stay connected but drop back to the boot animation) the same comes from the interrupt time vs
+  the unbiased interrupt time, plus a suspend/resume notification for Modern Standby. Not
+  detected on macOS yet.
 
 - **Claude Code session keys** (released by 2.1.0): `claude_session` widget and `session` action, a
   Claude profile in `examples/config.toml`. `[status] sort` (`urgent` by default, `changed`, `started`)
@@ -88,7 +91,6 @@ Still open:
 - Intel build, if anyone asks.
 - Claude Code session keys and the Claude Desktop integration have macOS code paths but are
   unchecked on a Mac.
-- UI: shortcut labels say Ctrl where macOS uses ⌘ (⌘K already works).
 
 ## Anytime
 
@@ -98,6 +100,6 @@ Still open:
 - Confirm which physical roller is "left" when the roller module is rotated.
 - Several Bases: supported (modules grouped by Base, every Base in the app, `[[profile.module]]`
   for a module's own controls and lights, Base colour per Base included, tilt sensor and
-  orientation per Base with `[[base]]`). Still open: showing a module's own page in `HubState`.
+  orientation per Base with `[[base]]`, and each keypad’s own page or folder in `HubState.module_pages`).
 - What the Base's "DisplayPort" USB-C ports are for: a plan (continuity map, PD sniffing,
   teardown) and what was tested so far are in `docs/HARDWARE.md`.

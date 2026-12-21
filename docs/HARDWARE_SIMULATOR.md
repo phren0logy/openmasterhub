@@ -1,20 +1,18 @@
-# Local hardware simulator prototype
+# Linux controller simulator
 
-On Linux, run these commands from the repository root. The first runs controller tests. The second runs only the explicit replay entry point. Cargo runs tests from the crate directory, so use an absolute scenario path.
+Replay decoded reports through the controller using in-memory workers, virtual time and explicit display write completions. The simulator runs only in Linux unit tests. It starts no hardware workers, IPC server or action executor.
+
+From the repository root, run the regression tests or print a trace for one scenario. Use an absolute path because Cargo runs tests from the crate directory.
 
 ```sh
-cargo test --locked -p masterhubd --bin masterhubd controller::
+cargo test --locked -p masterhubd --bin masterhubd controller::simulator::
 
 MASTERHUB_SCENARIO="$PWD/examples/simulator/reconnect.json" \
   cargo test --locked -p masterhubd --bin masterhubd \
   controller::simulator::run_script -- --ignored --exact --nocapture
 ```
 
-Each stdout line beginning with `{` is a JSON record for one step. For a compact view, save stdout to a file and run `grep '^{' trace.log | jq '{ms,step,inputs,pending,page}'`. Set `MASTERHUB_INCLUDE_JPEG=1` alongside the scenario variable to include base64 JPEGs in image commands. To extract the first frame from that trace, run
-
-```sh
-grep '^{' trace.log | jq -r '.commands[] | .jpeg // empty' | head -n 1 | base64 --decode > first.jpg
-```
+Each stdout line starting with `{` records one step. To inspect a saved trace, run `grep '^{' trace.log | jq '{ms,step,inputs,pending,page}'`. Set `MASTERHUB_INCLUDE_JPEG=1` to include base64 JPEGs alongside image hashes. Local fonts may affect the pixels.
 
 ## Scenarios
 
@@ -37,27 +35,10 @@ A script is a JSON array executed in order. A fresh controller starts on page 0 
 | `{"question":7}` | Exercise the existing reliability fixture's guarded question on key 5 and the dial. Both screens must be lit. |
 | `{"complete":2}` | Complete a tracked write at the current virtual time, even after disconnect or release. Omit to leave it pending. |
 
-## Two bases
+## Reading a trace
 
-Each slot has one worker per device type at most. Slot 1 keeps the original serials. Slot 2 adds `-2`, for example `keys-2`. Connect the base itself with `{"connect":"base"}`. Workers attach independently so scripts can reproduce out-of-order discovery and removal. Disconnect each module explicitly to model a full unplug. The fixed USB paths exercise controller grouping without checking whether every combination physically fits.
+Each slot supports one worker of each type. Slot 2 appends `-2` to serials. Attach and detach modules individually to model discovery and unplug order. Check `bases` for worker assignments and `keypad_pages` for independent navigation. Power, time, claims and write IDs span both slots.
 
-The trace shows the selected slot in `selected_base`, the controller's base serial per attached worker in `bases` (null when unassigned), and each keypad's page index in `keypad_pages`. The second keypad has its own two pages toggled by releasing key 0. Power, virtual time, write IDs and claims span both slots. Claims follow control type and index across serials. Selecting a slot does not restrict where the controller sends commands.
+Commands are grouped by serial and ordered within each worker. A null `write` needs no completion. Use `pending` to find tracked IDs. In [reconnect.json](../examples/simulator/reconnect.json), completing obsolete write 2 cannot arm the replacement keypad. Even after write 3 completes, a press captured 179 ms later falls inside the 180 ms guard.
 
-## Regression coverage
-
-- [Controls](../examples/simulator/controls.json) checks simultaneous detents, duplicate snapshots, changed faders and claim routing before and after release.
-- [Bases](../examples/simulator/bases.json) checks independent edges and fader histories, local page redraw, disconnected input and reassociation after a base disappears.
-- [Partial write](../examples/simulator/partial-write.json) completes the dial and first keypad. The second keypad stays blocked until its own image completes and the press is captured at least 180 ms later.
-- [Stale](../examples/simulator/stale.json) checks that initial fader state leaves the monitor asleep. A knob wakes it. The wake release and queued reports captured before the 250 ms guard ends produce no input events. Fresh gestures work afterward.
-
-[Reconnect](../examples/simulator/reconnect.json) completes dial write 1 and obsolete keypad write 2. Only replacement write 3 can arm the key. At 680 ms the first press was captured 179 ms after that write and is rejected. The next press reaches claim 7. [Power](../examples/simulator/power.json) covers idle wake, a dial reconnect during monitor sleep and suppression of the wake release.
-
-## Reading results and limits
-
-Each row records elapsed `ms`, connected serials, page, key 5 owner, sleep state, wake request, pending write IDs and input events the real controller broadcast. Commands preserve order per worker and are grouped by serial in sorted order. They include backlight levels, LED report bytes and image target, byte count, SHA-256 and optional write ID. A null write ID requires no completion. Font availability can change the pixels and digest.
-
-The [simulator](../crates/masterhubd/src/controller/simulator.rs) only builds in Linux unit tests. It calls the real controller synchronously, with in-memory channels and a fixed navigation-only config. No daemon loop, hardware worker, IPC listener, action executor, desktop integration, provider or state persistence starts. Linux test controllers use empty sensor state to avoid GPU and session bus probes. The renderer still uses local fonts and can invoke fc-match. Use trusted local scripts since traces and pending writes accumulate in memory.
-
-This models decoded input and controller output. USB framing, transport scheduling, concurrent races, real device latency and periodic daemon polling are outside its scope. Virtual time covers report timestamps, write completions, holds and power timers. Reports carry a serial and timestamp only, so an old report delivered after reconnect has no worker generation tag. The simulator passes it through for the controller to evaluate. A successful replay means the script ran. Regression assertions live in the Rust tests.
-
-See the [draft upstream proposal](HARDWARE_SIMULATOR_PROPOSAL.md) for review scope.
+Replay succeeds if all steps run. The [Rust tests](../crates/masterhubd/src/controller/simulator.rs) assert expected results for all six [examples](../examples/simulator). Replay does not model USB framing, hardware latency, concurrent workers or periodic polling. Use trusted local scripts because the trace accumulates in memory.

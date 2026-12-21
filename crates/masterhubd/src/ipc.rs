@@ -24,14 +24,14 @@ use crate::controller::{Msg, Snapshot};
 /// Writes events to every connected client.
 #[derive(Default)]
 pub struct Broadcaster {
-    #[cfg(test)]
-    pub input_tap: Mutex<Option<Sender<masterhub_core::ipc::InputMsg>>>,
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) input_tap: Mutex<Option<Sender<masterhub_core::ipc::InputMsg>>>,
     clients: Mutex<Vec<Arc<Mutex<SendHalf>>>>,
 }
 
 impl Broadcaster {
     pub fn send(&self, event: Event) {
-        #[cfg(test)]
+        #[cfg(all(test, target_os = "linux"))]
         if let Event::Input(input) = &event
             && let Some(tap) = self.input_tap.lock().unwrap().as_ref()
         {
