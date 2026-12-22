@@ -87,7 +87,7 @@ local Git repositories, restricts Git transport to local files, and substitutes
 recording stubs for npm and Cargo. It exercises clean and conflicting merges,
 base selection, failure propagation, cleanup and checkout preservation.
 
-## Fork inventory at upstream 2.9.2
+## Fork inventory at upstream 2.11.0
 
 Compare trees with `git diff upstream/main HEAD` after fetching. Upstream
 squashes PRs, so commit subjects alone overstate the remaining work.
@@ -102,7 +102,9 @@ squashes PRs, so commit subjects alone overstate the remaining work.
   registry v1 `agent_session` widgets. The fork's [native Codex hook](MCP.md#connect-an-agent)
   feeds `claude_session` keys and the dial and supports thread-specific MCP
   routing. Enabling both can surface the same session in both views.
-- The fork also adds [session trees](SESSION_TREES.md), the Linux T3 board,
+- Upstream also owns the v2 session tree registry (#125) and the project filter
+  (#126). The app's Project ID field uses `session_project_filter`.
+- The fork also adds the [session tree notes](SESSION_TREES.md), the Linux T3 board,
   inbox and companion, a T3 outage regression test and this merge checker.
   See [T3 source selection](T3_SESSION_SOURCES.md#choosing-a-t3-source).
 - Linux USB recovery shipped upstream in 2.8.0 via [#104](https://github.com/hoxton314/openmasterhub/pull/104).

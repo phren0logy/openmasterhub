@@ -225,8 +225,10 @@ pub mod capability {
     pub const KNOB_MUTE_COLOR: &str = "knob_mute_color";
     /// Connection-owned session snapshots and navigation.
     pub const SESSION_SOURCES: &str = "session_sources_v1";
-    /// Source-scoped project filters, parent links and activity hints.
+    /// Optional parent links, project identifiers and activity in source snapshots.
     pub const SESSION_TREES: &str = "session_sources_v2";
+    /// `project_id` in the `agent_session` widget.
+    pub const SESSION_PROJECTS: &str = "session_project_filter";
     /// `[[profile.module]]`: controls of one module's own, and `ModuleState::base`.
     pub const MODULE_CONTROLS: &str = "module_controls";
     /// `set_note`, `SessionInfo::note`, and `claude_session` on the dial.

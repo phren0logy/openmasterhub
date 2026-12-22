@@ -28,6 +28,8 @@ describe('Agent session', () => {
       expect(face(initial)).toContain('All providers');
       expect(face(initial)).not.toContain('All projects');
       hub.capabilities = ['session_sources_v1', 'session_sources_v2'];
+      expect(face(initial)).not.toContain('All projects');
+      hub.capabilities = ['session_sources_v1', 'session_project_filter'];
       expect(face(initial)).toContain('All projects');
       const scoped = updateSession(initial, { project_id: ' sample ' });
       expect(scoped.project_id).toBe('sample');

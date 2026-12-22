@@ -23,7 +23,7 @@
   <TextField label="Provider" size="sm" placeholder="All providers" value={widget.provider ?? ''} onchange={(e) => set({ provider: e.currentTarget.value })} />
   <TextField label="Instance" size="sm" placeholder="All instances" value={widget.instance ?? ''} onchange={(e) => set({ instance: e.currentTarget.value })} />
 </div>
-{#if hasCapability('session_sources_v2')}
+{#if hasCapability('session_project_filter')}
   <TextField label="Project ID" size="sm" placeholder="All projects" value={widget.project_id ?? ''} onchange={(e) => set({ project_id: e.currentTarget.value })} />
 {/if}
 <Segmented full label="Session view" value={widget.view ?? 'all'} onchange={(view) => set({ view })}
