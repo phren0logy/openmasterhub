@@ -68,6 +68,10 @@ older daemon the plugin publishes the grouped rows.
 - `project_id` is the same kind of truncated hash as the session IDs, taken from
   the root's project ID, or its directory if it has none. Rows with neither have
   no project ID.
+- A child is listed while it is running, blocked or waiting for input, or once
+  you have opened it in this TUI. Its ancestors stay listed with it. Other
+  children are left out, because OpenCode keeps finished ones until they are
+  archived by hand.
 - `activity` is `Needs input` or `Working`, and is omitted for other states.
 - At the 1,024-row limit, sessions waiting for input come first, then recent
   visits, then the newest. A child whose parent did not fit becomes a root.

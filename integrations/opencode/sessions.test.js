@@ -73,3 +73,23 @@ test('tree projection keeps project, visits and routes private and promotes reta
   assert.equal(full.find(s => s.id === opaque('task')).parent_id, undefined);
   assert.equal(full.find(s => s.id === opaque('nested')).parent_id, opaque('task'));
 });
+
+test('tree lists finished children only when opened or linking a listed descendant', async () => {
+  const { client, rows, forms, permissions, active } = fixture();
+  rows.push({ id: 'done', parentID: 'build', outcome: 'succeeded' });
+  const visits = new Map();
+  const ids = async () => [...(await snapshot(client, visits, new AbortController().signal, true)).routes.values()].sort();
+  permissions.pop();
+  delete active.task;
+  assert.deepEqual(await ids(), ['build', 'nested', 'review', 'task']);
+  forms.pop();
+  assert.deepEqual(await ids(), ['build', 'review']);
+  active.nested = { type: 'running' };
+  assert.deepEqual(await ids(), ['build', 'nested', 'review', 'task']);
+  delete active.nested;
+  visits.set('done', 10);
+  assert.deepEqual(await ids(), ['build', 'done', 'review']);
+  rows.push({ id: 'x', parentID: 'y' }, { id: 'y', parentID: 'x' }, { id: 'orphan', parentID: 'gone' });
+  active.x = active.orphan = { type: 'running' };
+  assert.deepEqual(await ids(), ['build', 'done', 'review']);
+});

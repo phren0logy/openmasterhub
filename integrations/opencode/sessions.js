@@ -128,7 +128,14 @@ export async function snapshot(client, visits, signal, tree = false) {
 // A bounded tree may lose a parent at the cutoff. Promote the retained child
 // rather than dropping a pending request or pointing outside the snapshot.
 function expand(rows, roots, active, pending, visits) {
-  const ids = [...rows.keys()].filter(id => roots.get(id));
+  // OpenCode never archives finished children. List roots, children that are
+  // active, waiting or opened, and the ancestors that link those to their root.
+  const listed = new Set();
+  for (const [id, root] of roots) {
+    if (!root || !(id === root || active[id] || pending.has(id) || visits.has(id))) continue;
+    for (let key = id; key && !listed.has(key); key = rows.get(key).parentID) listed.add(key);
+  }
+  const ids = [...listed];
   ids.sort((a, b) => Number(pending.has(b)) - Number(pending.has(a))
     || (visits.get(b) ?? 0) - (visits.get(a) ?? 0)
     || (rows.get(b).time?.created ?? 0) - (rows.get(a).time?.created ?? 0)
