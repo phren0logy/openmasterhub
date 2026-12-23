@@ -6,8 +6,8 @@ portable daemon changes.
 
 ## Hardware and upstream work
 
-- **GNOME focus tracking.** Start from the local `research/gnome-focus`
-  branch at `10d1997`. Extract the KDE session-bus receiver, build an optional
+- **GNOME focus tracking.** Start from the [feasibility
+  notes](GNOME_FOCUS.md), written against 2.8.0. Extract the KDE session-bus receiver, build an optional
   Shell extension, and test focus transitions, lock, disable and reconnect in
   a nested GNOME session. Verify on Wayland before claiming support.
 - **Windows validation toolkit.** On BeefSupreme, produce a redacted report

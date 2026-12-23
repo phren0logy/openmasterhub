@@ -58,7 +58,7 @@ user-accessible files and use the network.
 ## Optional daily user timer
 
 Installation is manual. The service only reports changes. By default it
-checks the committed `proto/mcp-ask` branch. To follow another branch,
+checks the committed `feat/adaptive-board` branch. To follow another branch,
 change the base argument (e.g. `--base main`) to the installed service's `ExecStart`. Adjust
 both paths if the repository is outside `~/github/openmasterhub`. The
 service uses SSH batch mode, so SSH remotes need a known host and

@@ -4,6 +4,6 @@ Description=Report OpenMasterHub upstream changes and merge conflicts
 [Service]
 Type=oneshot
 WorkingDirectory=%h/github/openmasterhub
-ExecStart=%h/github/openmasterhub/tools/check-upstream --base proto/mcp-ask
+ExecStart=%h/github/openmasterhub/tools/check-upstream --base feat/adaptive-board
 Environment="GIT_SSH_COMMAND=ssh -o BatchMode=yes"
 TimeoutStartSec=15min
